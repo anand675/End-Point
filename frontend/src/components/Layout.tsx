@@ -56,9 +56,11 @@ export default function Layout() {
           <span className="flex-1 font-semibold">Endpoint Manager</span>
           <div className="rounded-md bg-slate-900"><NotificationBell /></div>
         </div>
-        <main className="mx-auto max-w-7xl p-4 sm:p-6"><Outlet /></main>
+        <main className="mx-auto max-w-7xl p-4 sm:p-6">
+          <div className="-mt-1 mb-3 flex justify-end"><AutoRefresh /></div>
+          <Outlet />
+        </main>
       </div>
-      <AutoRefresh />
     </div>
     </AlertsProvider>
   )

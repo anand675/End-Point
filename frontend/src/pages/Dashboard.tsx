@@ -44,7 +44,7 @@ export default function DashboardPage() {
   const { user } = useAuth()
   const { version } = useAlerts()
   // the whole dashboard re-fetches by itself every 30 s (and when you return to the tab)
-  const { data, error, loading, reload, updatedAt } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'), [version], 30000)
+  const { data, error, loading, reload } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'), [version], 30000)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 
@@ -64,7 +64,7 @@ export default function DashboardPage() {
   return (
     <>
       <PageHeader
-        title="Dashboard" subtitle={`Live overview of all monitored endpoints · auto-refreshing${updatedAt ? ` · updated ${updatedAt.toLocaleTimeString()}` : ''}`}
+        title="Dashboard" subtitle="Live overview of all monitored endpoints"
         actions={<>
           <Button onClick={reload}><RefreshCw size={15} /> Refresh</Button>
           {user?.can_update_status && <Button variant="primary" disabled={busy} onClick={checkAll}>{busy ? 'Checking…' : 'Check all now'}</Button>}

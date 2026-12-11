@@ -37,9 +37,9 @@ export default function AutoRefresh() {
   const now = () => { refreshAll(); setLeft(PERIOD); setSpin(true); setTimeout(() => setSpin(false), 900) }
 
   return (
-    <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 py-1.5 pl-3 pr-1.5 text-sm shadow-lg backdrop-blur" role="status" aria-live="off">
+    <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-3 pr-1 text-xs shadow-sm" role="status" aria-live="off">
       <span className={`h-2.5 w-2.5 rounded-full ${paused ? 'bg-slate-400' : 'animate-pulse bg-emerald-500'}`} />
-      <span className="min-w-28 font-medium tabular-nums text-slate-700">{paused ? 'Auto-refresh paused' : `Auto-refresh: ${left}s`}</span>
+      <span className="min-w-24 font-medium tabular-nums text-slate-700">{paused ? 'Auto-refresh paused' : `Auto-refresh: ${left}s`}</span>
       <button onClick={now} title="Refresh now" aria-label="Refresh now" className="rounded-full p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800">
         <RefreshCw size={14} className={spin ? 'animate-spin' : ''} />
       </button>
