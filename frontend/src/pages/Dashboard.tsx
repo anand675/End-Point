@@ -8,14 +8,25 @@ import { Button, Card, Empty, ErrorMsg, PageHeader, Spinner, StatusBadge, STATUS
 import { useFetch } from '../hooks'
 import { STATUS_LABEL, STATUSES, type Dashboard } from '../types'
 
-function Stat({ label, value, icon, tone }: { label: string; value: string | number; icon: React.ReactNode; tone: string }) {
+function Stat({ label, value, total, icon, tone, bar }: { label: string; value: number; total: number; icon: React.ReactNode; tone: string; bar: string }) {
+  const pct = total > 0 ? Math.round((value / total) * 100) : 0
   return (
-    <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className={`rounded-lg p-2.5 ${tone}`}>{icon}</div>
-      <div>
-        <div className="text-2xl font-semibold text-slate-900">{value}</div>
-        <div className="text-xs text-slate-500">{label}</div>
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:shadow-md">
+      <div className="flex items-center justify-between">
+        <div className={`rounded-lg p-2.5 ${tone}`}>{icon}</div>
+        <span className="text-xs font-medium text-slate-400">{pct}%</span>
       </div>
+      <div className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">{value}</div>
+      <div className="text-sm text-slate-500">{label}</div>
+      <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${bar}`} style={{ width: `${pct}%` }} /></div>
+    </div>
+  )
+}
+
+function Legend() {
+  return (
+    <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+      {STATUSES.map(s => <span key={s} className="flex items-center gap-1.5"><span className={`h-2.5 w-2.5 rounded-sm ${STATUS_DOT[s]}`} />{STATUS_LABEL[s]}</span>)}
     </div>
   )
 }
@@ -79,24 +90,47 @@ export default function DashboardPage() {
           </div>
         </div>
       )}
+      {!data.monitor.stale && (data.by_status.NOT_WORKING > 0 ? (
+        <div className="mb-5 flex items-center gap-3 rounded-xl border border-red-200 bg-gradient-to-r from-red-50 to-white px-5 py-4">
+          <span className="relative flex h-3 w-3"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" /><span className="relative inline-flex h-3 w-3 rounded-full bg-red-500" /></span>
+          <div>
+            <div className="font-semibold text-red-800">{data.by_status.NOT_WORKING} {data.by_status.NOT_WORKING === 1 ? 'application is' : 'applications are'} down</div>
+            <div className="text-xs text-red-700/80">{data.failing.slice(0, 3).map(w => w.application_name).join(', ')}{data.failing.length > 3 ? ` and ${data.failing.length - 3} more` : ''}</div>
+          </div>
+        </div>
+      ) : (
+        <div className="mb-5 flex items-center gap-3 rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50 to-white px-5 py-4">
+          <CheckCircle2 className="text-emerald-600" size={22} />
+          <div>
+            <div className="font-semibold text-emerald-800">All systems operational</div>
+            <div className="text-xs text-emerald-700/80">{data.by_status.WORKING} of {data.total} applications are working{data.uptime_24h_percent !== null ? ` · ${data.uptime_24h_percent}% uptime in the last 24 hours` : ''}</div>
+          </div>
+        </div>
+      ))}
       {msg && <div className="mb-4 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-800">{msg}</div>}
 
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Working" value={data.by_status.WORKING} icon={<CheckCircle2 size={20} />} tone="bg-emerald-100 text-emerald-700" />
-        <Stat label="Not working" value={data.by_status.NOT_WORKING} icon={<AlertTriangle size={20} />} tone="bg-red-100 text-red-700" />
-        <Stat label="Under maintenance" value={data.by_status.UNDER_MAINTENANCE} icon={<Wrench size={20} />} tone="bg-amber-100 text-amber-700" />
-        <Stat label="Pending verification" value={data.by_status.PENDING_VERIFICATION} icon={<Clock size={20} />} tone="bg-slate-100 text-slate-600" />
+        <Stat label="Working" value={data.by_status.WORKING} total={data.total} icon={<CheckCircle2 size={20} />} tone="bg-emerald-100 text-emerald-700" bar="bg-emerald-500" />
+        <Stat label="Not working" value={data.by_status.NOT_WORKING} total={data.total} icon={<AlertTriangle size={20} />} tone="bg-red-100 text-red-700" bar="bg-red-500" />
+        <Stat label="Under maintenance" value={data.by_status.UNDER_MAINTENANCE} total={data.total} icon={<Wrench size={20} />} tone="bg-amber-100 text-amber-700" bar="bg-amber-500" />
+        <Stat label="Pending verification" value={data.by_status.PENDING_VERIFICATION} total={data.total} icon={<Clock size={20} />} tone="bg-slate-100 text-slate-600" bar="bg-slate-400" />
       </div>
 
       <div className="mb-6 grid gap-4 lg:grid-cols-3">
-        <Card title="Last 14 days" className="lg:col-span-2"><Trend data={data.trend} /></Card>
+        <Card title="Last 14 days" className="lg:col-span-2"><Trend data={data.trend} /><Legend /></Card>
         <Card title="Last 24 hours">
-          <dl className="space-y-3 text-sm">
-            <div className="flex justify-between"><dt className="text-slate-500">Total websites</dt><dd className="font-medium">{data.total}</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">Uptime</dt><dd className="font-medium">{data.uptime_24h_percent === null ? '—' : `${data.uptime_24h_percent}%`}</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">Checks run</dt><dd className="font-medium">{data.checks_24h}</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">Avg response</dt><dd className="font-medium">{data.avg_response_ms_24h === null ? '—' : `${data.avg_response_ms_24h} ms`}</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">Never checked</dt><dd className="font-medium">{data.never_checked}</dd></div>
+          <div className="mb-4">
+            <div className="flex items-baseline justify-between">
+              <span className="text-xs font-medium uppercase tracking-wide text-slate-500">Uptime</span>
+              <span className="text-3xl font-semibold tracking-tight text-slate-900">{data.uptime_24h_percent === null ? '—' : `${data.uptime_24h_percent}%`}</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-red-100"><div className="h-full rounded-full bg-emerald-500" style={{ width: `${data.uptime_24h_percent ?? 0}%` }} /></div>
+          </div>
+          <dl className="divide-y divide-slate-100 text-sm">
+            <div className="flex justify-between py-2"><dt className="text-slate-500">Total websites</dt><dd className="font-medium">{data.total}</dd></div>
+            <div className="flex justify-between py-2"><dt className="text-slate-500">Checks run</dt><dd className="font-medium">{data.checks_24h}</dd></div>
+            <div className="flex justify-between py-2"><dt className="text-slate-500">Avg response</dt><dd className="font-medium">{data.avg_response_ms_24h === null ? '—' : `${data.avg_response_ms_24h} ms`}</dd></div>
+            <div className="flex justify-between py-2"><dt className="text-slate-500">Never checked</dt><dd className="font-medium">{data.never_checked}</dd></div>
           </dl>
         </Card>
       </div>
@@ -107,9 +141,12 @@ export default function DashboardPage() {
             <ul className="divide-y divide-slate-100">
               {data.failing.map(w => (
                 <li key={w.id} className="flex items-start justify-between gap-3 py-2 text-sm">
-                  <div className="min-w-0">
-                    <div className="font-medium">{w.application_name}</div>
-                    <div className="truncate text-xs text-slate-500">{w.last_error_message || w.endpoint_url}</div>
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-red-500" />
+                    <div className="min-w-0">
+                      <div className="font-medium">{w.application_name}</div>
+                      <div className="truncate text-xs text-slate-500" title={w.last_error_message}>{w.last_error_message || w.endpoint_url}</div>
+                    </div>
                   </div>
                   <span className="shrink-0 text-xs text-slate-400">{fmtDate(w.last_checked_at)}</span>
                 </li>
