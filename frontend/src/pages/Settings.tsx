@@ -38,7 +38,7 @@ export default function SettingsPage() {
     e.preventDefault(); setMsg(''); setErr('')
     try { await patch('/endpoints/settings/', f); setMsg('Settings saved.') } catch (x) { setErr(x instanceof Error ? x.message : 'Failed') }
   }
-  const canEdit = !!user?.can_manage_websites
+  const canEdit = !!user?.has_full_access
   const num = (k: keyof MonitoringSettings, label: string, min = 1) => f && (
     <Field label={label}><Input type="number" min={min} disabled={!canEdit} value={Number(f[k])} onChange={e => setF({ ...f, [k]: Number(e.target.value) })} /></Field>
   )

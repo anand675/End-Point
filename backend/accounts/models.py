@@ -19,6 +19,14 @@ class User(AbstractUser):
         default=False,
         help_text='Separate permission required to access the Credentials Vault.',
     )
+    can_add_websites = models.BooleanField(
+        default=False,
+        help_text='Granted by an admin: may add/edit/delete websites on the servers they have access to.',
+    )
+    can_add_servers = models.BooleanField(
+        default=False,
+        help_text='Granted by an admin: may add servers (and then manage the ones they created).',
+    )
     department = models.CharField(max_length=100, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -30,8 +38,17 @@ class User(AbstractUser):
         return self.role == self.Role.SUPER_ADMIN or self.can_access_credentials
 
     @property
+    def has_full_access(self) -> bool:
+        """Admins see and manage everything; everyone else only what an admin granted."""
+        return self.role in (self.Role.SUPER_ADMIN, self.Role.ADMIN)
+
+    @property
     def can_manage_websites(self) -> bool:
-        return self.role in (self.Role.SUPER_ADMIN, self.Role.ADMIN, self.Role.DEVOPS)
+        return self.has_full_access or self.can_add_websites
+
+    @property
+    def can_manage_servers(self) -> bool:
+        return self.has_full_access or self.can_add_servers
 
     @property
     def can_update_status(self) -> bool:

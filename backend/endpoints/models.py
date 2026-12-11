@@ -22,6 +22,14 @@ class Server(models.Model):
     pem_filename = models.CharField(max_length=200, blank=True, default='')
     description = models.CharField(max_length=300, blank=True, default='')
 
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_servers',
+    )
+    allowed_users = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, blank=True, related_name='allowed_servers',
+        help_text='Non-admin users who can see this server and its websites (admins always can).',
+    )
+
     last_tested_at = models.DateTimeField(null=True, blank=True)
     last_test_ok = models.BooleanField(null=True, blank=True)
     last_test_message = models.CharField(max_length=500, blank=True, default='')

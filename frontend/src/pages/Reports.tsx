@@ -68,7 +68,7 @@ export default function ReportsPage() {
           </div>
         </Card>
 
-        {user?.can_manage_websites && (
+        {user?.has_full_access && (
           <Card title="Import from Excel">
             <p className="mb-3 text-sm text-slate-600">Upload <code>Endpoint_Daily_Checklist.xlsx</code>. You will see a preview first; nothing is saved until you confirm. Existing dates are never overwritten.</p>
             <input ref={file} type="file" accept=".xlsx,.xlsm" hidden onChange={e => { const f = e.target.files?.[0]; if (f) upload(f, false); e.target.value = '' }} />

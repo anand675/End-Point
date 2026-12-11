@@ -70,6 +70,12 @@ Override either with `DEPLOY_DATA_FILE` in `.env`.
 
 The file contains user password hashes and encrypted secrets, so keep it private.
 
+## Who can see and add what
+- **Admins** (Super Admin, Admin) see and manage everything.
+- **Everyone else** sees only the servers an admin ticks for them (Users -> edit), and only the websites running on those servers. A developer given just the dev server never sees production.
+- **Adding is off by default.** An admin can tick "add / edit / delete websites" and/or "add new servers" per user. Websites can only be added to the user's own servers; a server they add is theirs to manage, other servers stay read-only.
+- Monitoring settings and Excel import are admin-only. Reports, dashboard, checklist, history and credentials are limited to what the user can see.
+
 ## Production
 See `deploy/` (nginx site, systemd units, `deploy.sh`). Required: `DJANGO_DEBUG=False`, a strong `DJANGO_SECRET_KEY`, `USE_POSTGRES=True`, `VAULT_ENCRYPTION_KEY` (**back it up** – lost key = unreadable vault), HTTPS.
 

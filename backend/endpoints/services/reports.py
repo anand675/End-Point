@@ -9,10 +9,11 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from endpoints.access import visible_history, visible_records, visible_websites
 from endpoints.models import DailyChecklistRecord, MonitoringHistory, Website
 
 
-def _build_report_dataset(report_type: str, target_date: datetime.date | None = None, website_id: int | None = None):
+def _build_report_dataset(report_type: str, target_date: datetime.date | None = None, website_id: int | None = None, user=None):
     today = target_date or timezone.localdate()
 
     if report_type == 'daily':
@@ -20,10 +21,10 @@ def _build_report_dataset(report_type: str, target_date: datetime.date | None = 
         headers = ['S.No', 'Application Name', 'Endpoint URL', 'Environment', 'Status', 'HTTP Code', 'Response (ms)', 'Notes', 'Checked By']
         records_by_site = {
             r.website_id: r
-            for r in DailyChecklistRecord.objects.filter(check_date=today).select_related('website', 'checked_by')
+            for r in visible_records(user).filter(check_date=today).select_related('website', 'checked_by')
         }
         rows = []
-        for w in Website.objects.all().order_by('serial_number'):
+        for w in visible_websites(user).order_by('serial_number'):
             rec = records_by_site.get(w.id)
             if rec:
                 rows.append([
@@ -56,7 +57,7 @@ def _build_report_dataset(report_type: str, target_date: datetime.date | None = 
         start_date = today - datetime.timedelta(days=days - 1)
         title = f'{"Weekly" if days == 7 else "Monthly"} Endpoint Status Report ({start_date.isoformat()} to {today.isoformat()})'
         headers = ['Date', 'S.No', 'Application Name', 'Endpoint URL', 'Status', 'HTTP Code', 'Response (ms)', 'Notes', 'Checked By']
-        qs = DailyChecklistRecord.objects.filter(
+        qs = visible_records(user).filter(
             check_date__gte=start_date, check_date__lte=today
         ).select_related('website', 'checked_by').order_by('-check_date', 'website__serial_number')
         rows = [
@@ -83,7 +84,7 @@ def _build_report_dataset(report_type: str, target_date: datetime.date | None = 
         }
         status_val, title = status_map[report_type]
         headers = ['S.No', 'Application Name', 'Endpoint URL', 'Environment', 'Server', 'Status', 'HTTP Code', 'Response (ms)', 'Last Checked', 'Notes']
-        qs = Website.objects.filter(current_status=status_val).order_by('serial_number')
+        qs = visible_websites(user).filter(current_status=status_val).order_by('serial_number')
         rows = [
             [
                 w.serial_number,
@@ -102,10 +103,10 @@ def _build_report_dataset(report_type: str, target_date: datetime.date | None = 
         return title, headers, rows
 
     if report_type == 'history':
-        qs = MonitoringHistory.objects.select_related('website', 'checked_by').order_by('-checked_at')
+        qs = visible_history(user).select_related('website', 'checked_by').order_by('-checked_at')
         title = 'Application Monitoring History Report'
         if website_id:
-            site = Website.objects.filter(pk=website_id).first()
+            site = visible_websites(user).filter(pk=website_id).first()
             if site:
                 title = f'Monitoring History - {site.application_name}'
                 qs = qs.filter(website=site)
@@ -129,8 +130,8 @@ def _build_report_dataset(report_type: str, target_date: datetime.date | None = 
     raise ValueError(f'Unsupported report type: {report_type}')
 
 
-def generate_excel_report(report_type: str, target_date: datetime.date | None = None, website_id: int | None = None) -> tuple[bytes, str]:
-    title, headers, rows = _build_report_dataset(report_type, target_date, website_id)
+def generate_excel_report(report_type: str, target_date: datetime.date | None = None, website_id: int | None = None, user=None) -> tuple[bytes, str]:
+    title, headers, rows = _build_report_dataset(report_type, target_date, website_id, user)
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = 'Report'
@@ -171,8 +172,8 @@ def generate_excel_report(report_type: str, target_date: datetime.date | None = 
     return buf.getvalue(), filename
 
 
-def generate_pdf_report(report_type: str, target_date: datetime.date | None = None, website_id: int | None = None) -> tuple[bytes, str]:
-    title, headers, rows = _build_report_dataset(report_type, target_date, website_id)
+def generate_pdf_report(report_type: str, target_date: datetime.date | None = None, website_id: int | None = None, user=None) -> tuple[bytes, str]:
+    title, headers, rows = _build_report_dataset(report_type, target_date, website_id, user)
     buf = BytesIO()
     doc = SimpleDocTemplate(
         buf,

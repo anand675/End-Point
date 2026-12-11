@@ -22,6 +22,11 @@ export interface User {
   can_manage_websites: boolean
   can_update_status: boolean
   can_manage_users: boolean
+  has_full_access: boolean
+  can_add_websites: boolean
+  can_add_servers: boolean
+  can_manage_servers: boolean
+  allowed_servers: number[]
   department: string
   is_active: boolean
   last_login: string | null
@@ -63,6 +68,7 @@ export interface Website {
 }
 
 export interface Server {
+  can_edit: boolean
   id: number
   name: string
   host: string

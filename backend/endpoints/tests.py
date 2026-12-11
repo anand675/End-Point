@@ -20,6 +20,15 @@ def make_user(role, **kw):
     return User.objects.create_user(username=f'u_{role.lower()}', password='Passw0rd!xyz', role=role, **kw)
 
 
+def make_server(name='Srv', **kw):
+    return Server.objects.create(name=name, host='10.0.0.1', username='root', **kw)
+
+
+def grant(user, *servers):
+    for srv in servers:
+        srv.allowed_users.add(user)
+
+
 def make_site(name='App', url='https://example.com', **kw):
     return Website.objects.create(application_name=name, website_url=url, endpoint_url=url, **kw)
 
@@ -152,7 +161,8 @@ class ApiTests(TestCase):
         self.assertEqual(r.data['endpoint_url'], 'https://mini.com')
 
     def test_developer_can_update_status_not_delete(self):
-        site = make_site()
+        srv = make_server(); grant(self.dev, srv)
+        site = make_site(server=srv)
         self.client.force_authenticate(self.dev)
         r = self.client.post(f'/api/endpoints/websites/{site.id}/update_status/',
                              {'status': 'UNDER_MAINTENANCE', 'notes': 'patching'})
@@ -167,7 +177,8 @@ class ApiTests(TestCase):
         self.assertEqual(r.status_code, 403)
 
     def test_checklist_record_rejects_future(self):
-        site = make_site()
+        srv = make_server(); grant(self.dev, srv)
+        site = make_site(server=srv)
         self.client.force_authenticate(self.dev)
         future = (timezone.localdate() + datetime.timedelta(days=2)).isoformat()
         r = self.client.post('/api/endpoints/checklist/record/',
@@ -175,14 +186,16 @@ class ApiTests(TestCase):
         self.assertEqual(r.status_code, 400)
 
     def test_checklist_sheet_includes_unchecked(self):
-        make_site()
+        srv = make_server(); grant(self.viewer, srv)
+        make_site(server=srv)
         self.client.force_authenticate(self.viewer)
         r = self.client.get('/api/endpoints/checklist/sheet/')
         self.assertEqual(len(r.data['rows']), 1)
         self.assertIsNone(r.data['rows'][0]['record'])
 
     def test_dashboard(self):
-        make_site(current_status=Website.Status.NOT_WORKING)
+        srv = make_server(); grant(self.viewer, srv)
+        make_site(current_status=Website.Status.NOT_WORKING, server=srv)
         self.client.force_authenticate(self.viewer)
         r = self.client.get('/api/endpoints/dashboard/')
         self.assertEqual(r.status_code, 200)
@@ -270,7 +283,8 @@ class ServerTests(TestCase):
         self.assertEqual(self.client.post('/api/endpoints/servers/', bad2).status_code, 400)
 
     def test_users_without_vault_access_can_list_but_not_manage_or_test(self):
-        Server.objects.create(name='S', host='h', username='u')
+        srv = Server.objects.create(name='S', host='h', username='u')
+        srv.allowed_users.add(self.plain_user)
         self.client.force_authenticate(self.plain_user)
         self.assertEqual(self.client.get('/api/endpoints/servers/').status_code, 200)
         self.assertEqual(len(self.client.get('/api/endpoints/servers/options/').data), 1)
@@ -616,3 +630,120 @@ class SchedulerTests(TestCase):
         make_site('A', 'https://a.example.com')
         cfg = MonitoringSettings.get_solo(); cfg.auto_monitoring_enabled = False; cfg.save()
         self.assertEqual(run_due_checks(), 0)
+
+
+class AccessControlTests(TestCase):
+    """Admins see/add everything. Others see only servers an admin granted, and add only if allowed."""
+
+    def setUp(self):
+        self.admin = make_user('ADMIN')
+        self.dev = User.objects.create_user(username='dev1', password='Passw0rd!xyz', role='DEVELOPER')
+        self.dev_server = make_server('dev-server')
+        self.prod_server = make_server('prod-server')
+        self.dev_site = make_site('DevApp', 'https://dev.example.com', server=self.dev_server)
+        self.prod_site = make_site('ProdApp', 'https://prod.example.com', server=self.prod_server)
+        self.loose_site = make_site('NoServer', 'https://none.example.com')
+        grant(self.dev, self.dev_server)
+        self.client = APIClient()
+
+    def names(self, url):
+        r = self.client.get(url)
+        self.assertEqual(r.status_code, 200)
+        data = r.data['results'] if isinstance(r.data, dict) and 'results' in r.data else r.data
+        return sorted(x.get('application_name') or x.get('name') for x in data)
+
+    def test_developer_sees_only_granted_server_and_its_websites(self):
+        self.client.force_authenticate(self.dev)
+        self.assertEqual(self.names('/api/endpoints/websites/'), ['DevApp'])
+        self.assertEqual(self.names('/api/endpoints/servers/'), ['dev-server'])
+        self.assertEqual(len(self.client.get('/api/endpoints/servers/options/').data), 1)
+        self.assertEqual(self.client.get(f'/api/endpoints/websites/{self.prod_site.id}/').status_code, 404)
+        self.assertEqual(self.client.get('/api/endpoints/dashboard/').data['total'], 1)
+        self.assertEqual(len(self.client.get('/api/endpoints/checklist/sheet/').data['rows']), 1)
+
+    def test_admin_sees_everything(self):
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(len(self.names('/api/endpoints/websites/')), 3)
+        self.assertEqual(len(self.names('/api/endpoints/servers/')), 2)
+
+    def test_cannot_add_anything_without_admin_permission(self):
+        self.client.force_authenticate(self.dev)
+        payload = {'application_name': 'New', 'website_url': 'https://n.com', 'server': self.dev_server.id}
+        self.assertEqual(self.client.post('/api/endpoints/websites/', payload).status_code, 403)
+        self.assertEqual(self.client.post('/api/endpoints/websites/bulk/', {'text': 'a, https://a.com', 'server': self.dev_server.id}).status_code, 403)
+        srv = {'name': 'mine', 'host': 'h', 'username': 'u', 'auth_type': 'PASSWORD', 'password': 'p'}
+        self.assertEqual(self.client.post('/api/endpoints/servers/', srv).status_code, 403)
+
+    def test_granted_user_can_add_only_on_their_servers(self):
+        self.dev.can_add_websites = True; self.dev.save()
+        self.client.force_authenticate(self.dev)
+        ok = {'application_name': 'New', 'website_url': 'https://n.com', 'server': self.dev_server.id}
+        self.assertEqual(self.client.post('/api/endpoints/websites/', ok).status_code, 201)
+        bad = dict(ok, application_name='Bad', server=self.prod_server.id)
+        self.assertEqual(self.client.post('/api/endpoints/websites/', bad).status_code, 400)
+        none = {'application_name': 'NoSrv', 'website_url': 'https://s.com'}
+        self.assertEqual(self.client.post('/api/endpoints/websites/', none).status_code, 400)
+        # cannot move an existing site onto a server they cannot see, nor touch others' sites
+        mine = Website.objects.get(application_name='New')
+        self.assertEqual(self.client.patch(f'/api/endpoints/websites/{mine.id}/', {'server': self.prod_server.id}).status_code, 400)
+        self.assertEqual(self.client.delete(f'/api/endpoints/websites/{self.prod_site.id}/').status_code, 404)
+
+    def test_bulk_add_requires_an_allowed_server(self):
+        self.dev.can_add_websites = True; self.dev.save()
+        self.client.force_authenticate(self.dev)
+        body = {'text': 'a, https://a.example.com', 'confirm': 'true'}
+        self.assertEqual(self.client.post('/api/endpoints/websites/bulk/', body).status_code, 400)
+        self.assertEqual(self.client.post('/api/endpoints/websites/bulk/', dict(body, server=self.prod_server.id)).status_code, 400)
+        r = self.client.post('/api/endpoints/websites/bulk/', dict(body, server=self.dev_server.id))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['created'], 1)
+
+    def test_bulk_delete_is_limited_to_visible_websites(self):
+        self.dev.can_add_websites = True; self.dev.save()
+        self.client.force_authenticate(self.dev)
+        r = self.client.post('/api/endpoints/websites/bulk_delete/', {'all': True}, format='json')
+        self.assertEqual(r.data['deleted'], 1)
+        self.assertTrue(Website.objects.filter(pk=self.prod_site.pk).exists())
+
+    def test_user_allowed_to_add_servers_gets_access_and_manages_only_their_own(self):
+        self.dev.can_add_servers = True; self.dev.save()
+        self.client.force_authenticate(self.dev)
+        srv = {'name': 'mine', 'host': 'h', 'username': 'u', 'auth_type': 'PASSWORD', 'password': 'p'}
+        r = self.client.post('/api/endpoints/servers/', srv)
+        self.assertEqual(r.status_code, 201)
+        self.assertTrue(r.data['can_edit'])
+        self.assertIn('mine', self.names('/api/endpoints/servers/'))
+        # a server granted by the admin is visible but not editable
+        self.assertEqual(self.client.patch(f'/api/endpoints/servers/{self.dev_server.id}/', {'description': 'x'}).status_code, 403)
+        self.assertEqual(self.client.delete(f'/api/endpoints/servers/{self.dev_server.id}/').status_code, 403)
+        mine = Server.objects.get(name='mine')
+        self.assertEqual(self.client.patch(f'/api/endpoints/servers/{mine.id}/', {'description': 'ok'}).status_code, 200)
+
+    def test_history_and_reports_are_scoped(self):
+        self.dev_site.history.create(status='WORKING', is_available=True)
+        self.prod_site.history.create(status='WORKING', is_available=True)
+        self.client.force_authenticate(self.dev)
+        data = self.client.get('/api/endpoints/history/').data
+        results = data['results'] if isinstance(data, dict) else data
+        self.assertEqual({h['application_name'] for h in results}, {'DevApp'})
+        from endpoints.services.reports import _build_report_dataset
+        _, _, rows = _build_report_dataset('daily', user=self.dev)
+        self.assertEqual([r[1] for r in rows], ['DevApp'])
+
+    def test_only_admin_can_change_monitoring_settings_or_import(self):
+        self.dev.can_add_websites = True; self.dev.save()
+        self.client.force_authenticate(self.dev)
+        self.assertEqual(self.client.patch('/api/endpoints/settings/', {'default_interval_minutes': 5}, format='json').status_code, 403)
+        self.assertEqual(self.client.post('/api/endpoints/import-excel/', {}).status_code, 403)
+
+    def test_only_super_admin_can_grant_access_via_users_api(self):
+        sa = User.objects.create_user(username='root', password='Passw0rd!xyz', role='SUPER_ADMIN')
+        self.client.force_authenticate(self.dev)
+        self.assertEqual(self.client.patch(f'/api/auth/users/{self.dev.id}/', {'can_add_websites': True}, format='json').status_code, 403)
+        self.client.force_authenticate(sa)
+        r = self.client.patch(f'/api/auth/users/{self.dev.id}/',
+                              {'can_add_websites': True, 'allowed_servers': [self.dev_server.id, self.prod_server.id]}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.dev.refresh_from_db()
+        self.assertTrue(self.dev.can_add_websites)
+        self.assertEqual(set(self.dev.allowed_servers.values_list('name', flat=True)), {'dev-server', 'prod-server'})

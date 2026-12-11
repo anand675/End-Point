@@ -10,10 +10,12 @@ from rest_framework.response import Response
 
 from accounts.permissions import (
     CanAccessCredentials,
+    CanManageServers,
     CanManageWebsitesOrReadOnly,
     CanUpdateEndpointStatus,
 )
 from accounts.views import log_activity
+from .access import visible_history, visible_records, visible_servers, visible_websites
 from .models import (
     DailyChecklistRecord,
     MonitoringHistory,
@@ -49,12 +51,14 @@ def _parse_date_param(raw):
 
 
 class WebsiteViewSet(viewsets.ModelViewSet):
-    queryset = Website.objects.all()
     serializer_class = WebsiteSerializer
     permission_classes = [CanManageWebsitesOrReadOnly]
     search_fields = ['application_name', 'endpoint_url', 'website_url', 'server_name', 'notes']
     filterset_fields = ['environment', 'current_status', 'monitoring_enabled', 'application_type']
     ordering_fields = ['serial_number', 'application_name', 'last_checked_at', 'last_response_time_ms']
+
+    def get_queryset(self):
+        return visible_websites(self.request.user)
 
     def perform_create(self, serializer):
         site = serializer.save()
@@ -75,9 +79,11 @@ class WebsiteViewSet(viewsets.ModelViewSet):
         data = request.data
         server = None
         if data.get('server'):
-            server = Server.objects.filter(pk=data.get('server')).first()
+            server = visible_servers(request.user).filter(pk=data.get('server')).first()
             if not server:
-                return Response({'detail': 'Server not found.'}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({'detail': 'Server not found or you do not have access to it.'}, status=status.HTTP_400_BAD_REQUEST)
+        elif not request.user.has_full_access:
+            return Response({'detail': 'Choose one of the servers you have been given access to.'}, status=status.HTTP_400_BAD_REQUEST)
         env = data.get('environment') or Website.Environment.TESTING
         if env not in Website.Environment.values:
             return Response({'detail': 'Invalid environment.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -115,7 +121,7 @@ class WebsiteViewSet(viewsets.ModelViewSet):
             ids = request.data.get('ids')
             if not isinstance(ids, list) or not ids or len(ids) > 5000 or not all(isinstance(i, int) for i in ids):
                 return Response({'detail': 'Provide a non-empty list of website ids.'}, status=status.HTTP_400_BAD_REQUEST)
-            qs = Website.objects.filter(pk__in=ids)
+            qs = self.get_queryset().filter(pk__in=ids)
         count = qs.count()
         names = list(qs.values_list('application_name', flat=True)[:20])
         qs.delete()
@@ -186,7 +192,7 @@ class WebsiteViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], permission_classes=[CanUpdateEndpointStatus])
     def check_all(self, request):
-        sites = Website.objects.filter(monitoring_enabled=True)
+        sites = self.get_queryset().filter(monitoring_enabled=True)
         counts = {s: 0 for s in Website.Status.values}
         for site in sites:
             h = check_website_endpoint(site, checked_by=request.user, source=MonitoringHistory.Source.MANUAL)
@@ -196,22 +202,25 @@ class WebsiteViewSet(viewsets.ModelViewSet):
 
 
 class ServerViewSet(viewsets.ModelViewSet):
-    """Everyone signed in can see servers (no secrets); managing/testing needs vault access."""
+    """Users see only servers an admin gave them. Adding needs admin approval (can_add_servers);
+    changing/deleting is for admins or the user who added that server."""
 
     serializer_class = ServerSerializer
     search_fields = ['name', 'host', 'username', 'description']
     filterset_fields = ['auth_type', 'last_test_ok']
 
     def get_queryset(self):
-        return Server.objects.annotate(website_count=Count('websites')).order_by('name')
+        return visible_servers(self.request.user).annotate(website_count=Count('websites', distinct=True)).order_by('name')
 
     def get_permissions(self):
         if self.action in ('list', 'retrieve', 'options'):
             return [permissions.IsAuthenticated()]
-        return [CanAccessCredentials()]
+        return [CanManageServers()]
 
     def perform_create(self, serializer):
-        s = serializer.save()
+        s = serializer.save(created_by=self.request.user)
+        if not self.request.user.has_full_access:
+            s.allowed_users.add(self.request.user)
         log_activity(self.request, 'CREATE_SERVER', 'Server', s.id, f'Added server {s.name} ({s.host})')
 
     def perform_update(self, serializer):
@@ -228,7 +237,7 @@ class ServerViewSet(viewsets.ModelViewSet):
         """Unpaged list for the website form's server dropdown."""
         return Response([
             {'id': s.id, 'name': s.name, 'host': s.host, 'last_test_ok': s.last_test_ok}
-            for s in Server.objects.all()
+            for s in visible_servers(request.user)
         ])
 
     @action(detail=False, methods=['post'], url_path='test')
@@ -236,9 +245,11 @@ class ServerViewSet(viewsets.ModelViewSet):
         """Test SSH login. Pass `id` to test a saved server; any other field overrides the saved value,
         so the form can test unsaved/edited details."""
         data = request.data
-        saved = Server.objects.filter(pk=data.get('id')).first() if data.get('id') else None
+        saved = visible_servers(request.user).filter(pk=data.get('id')).first() if data.get('id') else None
         if data.get('id') and not saved:
             return Response({'detail': 'Server not found.'}, status=status.HTTP_404_NOT_FOUND)
+        if saved and not request.user.has_full_access and saved.created_by_id != request.user.id:
+            return Response({'detail': 'You can only test servers you added.'}, status=status.HTTP_403_FORBIDDEN)
 
         host = (data.get('host') or (saved.host if saved else '')).strip()
         username = (data.get('username') or (saved.username if saved else '')).strip()
@@ -271,11 +282,13 @@ class ServerViewSet(viewsets.ModelViewSet):
 
 
 class DailyChecklistViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = DailyChecklistRecord.objects.select_related('website', 'checked_by')
     serializer_class = DailyChecklistRecordSerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ['website', 'check_date', 'status']
     search_fields = ['website__application_name', 'notes']
+
+    def get_queryset(self):
+        return visible_records(self.request.user).select_related('website', 'checked_by')
 
     @action(detail=False, methods=['get'])
     def sheet(self, request):
@@ -283,7 +296,7 @@ class DailyChecklistViewSet(viewsets.ReadOnlyModelViewSet):
         day = _parse_date_param(request.query_params.get('date')) or timezone.localdate()
         records = {r.website_id: r for r in self.get_queryset().filter(check_date=day)}
         rows = []
-        for w in Website.objects.all():
+        for w in visible_websites(request.user):
             rec = records.get(w.id)
             rows.append({
                 'website': w.id,
@@ -300,7 +313,7 @@ class DailyChecklistViewSet(viewsets.ReadOnlyModelViewSet):
         """Manually record (or correct) a website's status for a given date."""
         ser = StatusUpdateSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        site = Website.objects.filter(pk=request.data.get('website')).first()
+        site = visible_websites(request.user).filter(pk=request.data.get('website')).first()
         if not site:
             return Response({'detail': 'Website not found.'}, status=status.HTTP_404_NOT_FOUND)
         day = _parse_date_param(request.data.get('date')) or timezone.localdate()
@@ -327,16 +340,18 @@ class DailyChecklistViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class MonitoringHistoryViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = MonitoringHistory.objects.select_related('website', 'checked_by')
     serializer_class = MonitoringHistorySerializer
     permission_classes = [permissions.IsAuthenticated]
     filterset_fields = ['website', 'status', 'check_source', 'is_available']
     search_fields = ['website__application_name', 'notes', 'error_message']
 
+    def get_queryset(self):
+        return visible_history(self.request.user).select_related('website', 'checked_by')
+
 
 @api_view(['GET'])
 def dashboard_view(request):
-    sites = Website.objects.all()
+    sites = visible_websites(request.user)
     total = sites.count()
     by_status = {s: 0 for s in Website.Status.values}
     for row in sites.values('current_status').annotate(n=Count('id')):
@@ -347,7 +362,7 @@ def dashboard_view(request):
     ssl_expiring = sites.filter(ssl_expiry_date__isnull=False, ssl_expiry_date__lte=ssl_cutoff).order_by('ssl_expiry_date')
 
     since = timezone.now() - datetime.timedelta(hours=24)
-    recent = MonitoringHistory.objects.filter(checked_at__gte=since)
+    recent = visible_history(request.user).filter(checked_at__gte=since)
     checks_24h = recent.count()
     ok_24h = recent.filter(is_available=True).count()
     avg_ms = recent.aggregate(a=Avg('response_time_ms'))['a']
@@ -355,7 +370,7 @@ def dashboard_view(request):
     # 14-day availability trend from daily checklist records
     start = timezone.localdate() - datetime.timedelta(days=13)
     trend_map = {}
-    for r in DailyChecklistRecord.objects.filter(check_date__gte=start).values('check_date', 'status').annotate(n=Count('id')):
+    for r in visible_records(request.user).filter(check_date__gte=start).values('check_date', 'status').annotate(n=Count('id')):
         d = trend_map.setdefault(r['check_date'].isoformat(), {s: 0 for s in Website.Status.values})
         d[r['status']] = r['n']
     trend = [
@@ -374,7 +389,7 @@ def dashboard_view(request):
         'ssl_expiring': WebsiteSerializer(ssl_expiring[:10], many=True).data,
         'failing': WebsiteSerializer(sites.filter(current_status=Website.Status.NOT_WORKING)[:10], many=True).data,
         'recent_activity': MonitoringHistorySerializer(
-            MonitoringHistory.objects.select_related('website', 'checked_by')[:10], many=True
+            visible_history(request.user).select_related('website', 'checked_by')[:10], many=True
         ).data,
         'trend': trend,
         'never_checked': sites.filter(last_checked_at__isnull=True).count(),
@@ -386,8 +401,8 @@ def monitoring_settings_view(request):
     cfg = MonitoringSettings.get_solo()
     if request.method == 'GET':
         return Response(MonitoringSettingsSerializer(cfg).data)
-    if not request.user.can_manage_websites:
-        return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+    if not request.user.has_full_access:
+        return Response({'detail': 'Only an admin can change monitoring settings.'}, status=status.HTTP_403_FORBIDDEN)
     ser = MonitoringSettingsSerializer(cfg, data=request.data, partial=True)
     ser.is_valid(raise_exception=True)
     ser.save(updated_by=request.user)
@@ -411,10 +426,10 @@ def report_view(request, report_type):
     wid = int(wid) if wid and wid.isdigit() else None
 
     if fmt == 'pdf':
-        data, filename = generate_pdf_report(report_type, target, wid)
+        data, filename = generate_pdf_report(report_type, target, wid, user=request.user)
         ctype = 'application/pdf'
     else:
-        data, filename = generate_excel_report(report_type, target, wid)
+        data, filename = generate_excel_report(report_type, target, wid, user=request.user)
         ctype = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     log_activity(request, 'EXPORT_REPORT', 'Report', report_type, f'Exported {report_type} report ({fmt})')
     resp = HttpResponse(data, content_type=ctype)
@@ -425,8 +440,8 @@ def report_view(request, report_type):
 @api_view(['POST'])
 @parser_classes([MultiPartParser])
 def import_excel_view(request):
-    if not request.user.can_manage_websites:
-        return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+    if not request.user.has_full_access:
+        return Response({'detail': 'Only an admin can import a workbook.'}, status=status.HTTP_403_FORBIDDEN)
     upload = request.FILES.get('file')
     if not upload:
         return Response({'detail': 'No file uploaded (field name: file).'}, status=status.HTTP_400_BAD_REQUEST)

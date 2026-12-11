@@ -108,7 +108,7 @@ function ServerForm({ initial, onClose, onDone }: { initial: Form; onClose: () =
 
 export default function ServersPage() {
   const { user } = useAuth()
-  const canManage = !!user?.has_credential_access
+  const canAdd = !!user?.can_manage_servers
   const [page, setPage] = useState(1)
   const { data, loading, error, reload } = useFetch(() => get<Page<Server>>(`/endpoints/servers/?page=${page}`), [page])
   const [editing, setEditing] = useState<Form | null>(null)
@@ -132,12 +132,12 @@ export default function ServersPage() {
   return (
     <>
       <PageHeader title="Servers" subtitle="Add each server once, then just pick it when you add an application"
-        actions={canManage && <Button variant="primary" onClick={() => setEditing({ auth_type: 'PASSWORD', port: 22 })}><Plus size={15} /> Add server</Button>} />
-      {!canManage && <div className="mb-4 rounded-md bg-slate-100 px-3 py-2 text-sm text-slate-600">You can see servers, but adding or testing them requires Credentials Vault access.</div>}
+        actions={canAdd && <Button variant="primary" onClick={() => setEditing({ auth_type: 'PASSWORD', port: 22 })}><Plus size={15} /> Add server</Button>} />
+      {!canAdd && <div className="mb-4 rounded-md bg-slate-100 px-3 py-2 text-sm text-slate-600">You can only see the servers an admin has given you access to. Ask an admin if you need to add or change a server.</div>}
       <ErrorMsg>{error}</ErrorMsg>
       {msg && <div className="mb-4 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-800">{msg}</div>}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
-        {loading && !data ? <Spinner /> : !data?.results.length ? <Empty>No servers yet.{canManage ? ' Click "Add server" to create the first one.' : ''}</Empty> : (
+        {loading && !data ? <Spinner /> : !data?.results.length ? <Empty>{canAdd ? 'No servers yet. Click "Add server" to create the first one.' : 'No servers have been shared with you yet. Ask an admin to give you access.'}</Empty> : (
           <Table head={['Server', 'Address', 'Login', 'Connection', 'Last tested', 'Apps', '']}>
             {data.results.map(s => (
               <tr key={s.id} className="hover:bg-slate-50">
@@ -148,7 +148,7 @@ export default function ServersPage() {
                 <td className="px-3 py-2 text-xs whitespace-nowrap">{fmtDate(s.last_tested_at)}</td>
                 <td className="px-3 py-2">{s.website_count}</td>
                 <td className="px-3 py-2">
-                  {canManage && (
+                  {s.can_edit && (
                     <div className="flex justify-end gap-1">
                       <Button variant="ghost" title="Test connection" disabled={busyId === s.id} onClick={() => test(s)}><Plug size={15} /> {busyId === s.id ? 'Testing...' : 'Test'}</Button>
                       <Button variant="ghost" title="Edit" onClick={() => setEditing(s)}><Pencil size={15} /></Button>

@@ -40,3 +40,15 @@ class CanAccessCredentials(BasePermission):
             and request.user.is_authenticated
             and request.user.has_credential_access
         )
+
+
+class CanManageServers(BasePermission):
+    """Admins, or users an admin allowed to add servers (they can then change only servers they created)."""
+    message = 'Only an admin (or a user an admin has allowed) can add or change servers.'
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.can_manage_servers)
+
+    def has_object_permission(self, request, view, obj):
+        user = request.user
+        return user.has_full_access or getattr(obj, 'created_by_id', None) == user.id

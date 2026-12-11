@@ -1,5 +1,6 @@
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
+from endpoints.models import Server
 from .models import User, ActivityLog
 
 
@@ -9,6 +10,9 @@ class UserSerializer(serializers.ModelSerializer):
     can_manage_websites = serializers.BooleanField(read_only=True)
     can_update_status = serializers.BooleanField(read_only=True)
     can_manage_users = serializers.BooleanField(read_only=True)
+    has_full_access = serializers.BooleanField(read_only=True)
+    can_manage_servers = serializers.BooleanField(read_only=True)
+    allowed_servers = serializers.PrimaryKeyRelatedField(many=True, queryset=Server.objects.all(), required=False)
     password = serializers.CharField(write_only=True, required=False, allow_blank=False)
 
     class Meta:
@@ -26,6 +30,11 @@ class UserSerializer(serializers.ModelSerializer):
             'can_manage_websites',
             'can_update_status',
             'can_manage_users',
+            'has_full_access',
+            'can_add_websites',
+            'can_add_servers',
+            'can_manage_servers',
+            'allowed_servers',
             'department',
             'is_active',
             'last_login',
@@ -41,20 +50,25 @@ class UserSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         password = validated_data.pop('password', None)
+        servers = validated_data.pop('allowed_servers', [])
         if not password:
             raise serializers.ValidationError({'password': 'Password is required when creating a user.'})
         user = User(**validated_data)
         user.set_password(password)
         user.save()
+        user.allowed_servers.set(servers)
         return user
 
     def update(self, instance, validated_data):
         password = validated_data.pop('password', None)
+        servers = validated_data.pop('allowed_servers', None)
         for attr, val in validated_data.items():
             setattr(instance, attr, val)
         if password:
             instance.set_password(password)
         instance.save()
+        if servers is not None:
+            instance.allowed_servers.set(servers)
         return instance
 
 

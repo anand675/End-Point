@@ -5,6 +5,8 @@
 # Override detection with:  PROJECT_DIR=/path/to/End-Point bash deploy.sh
 # Preview what it detected: DRY_RUN=1 bash deploy.sh
 # Safe to re-run: data/admin seeding only happens on an empty database.
+# To push NEW local data onto a server that already has data:  SEED_FORCE=1 bash deploy.sh
+#   (re-export first on your PC: python manage.py export_local_data)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,7 +50,12 @@ echo "==> Backend: dependencies, migrations, static files"
 "$PY" manage.py collectstatic --noinput
 
 echo "==> Seed: load local data from the file outside the repo, if it exists (empty DB only)"
-"$PY" manage.py import_initial_data
+if [ "${SEED_FORCE:-0}" = "1" ]; then
+  echo "    SEED_FORCE=1: re-applying the data file over existing rows (same ids are overwritten)"
+  "$PY" manage.py import_initial_data --force
+else
+  "$PY" manage.py import_initial_data
+fi
 
 echo "==> Seed: first Super Admin from INITIAL_ADMIN_* in .env (only if no users exist)"
 "$PY" manage.py create_admin

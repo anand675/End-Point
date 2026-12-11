@@ -4,6 +4,7 @@ from rest_framework.response import Response
 
 from accounts.permissions import CanAccessCredentials, get_client_ip
 from accounts.views import log_activity
+from endpoints.access import visible_websites
 from .models import WebsiteCredential, CredentialAccessLog
 from .serializers import WebsiteCredentialSerializer, CredentialAccessLogSerializer
 
@@ -23,6 +24,13 @@ class WebsiteCredentialViewSet(viewsets.ModelViewSet):
     queryset = WebsiteCredential.objects.select_related('website', 'created_by').all()
     serializer_class = WebsiteCredentialSerializer
     permission_classes = [CanAccessCredentials]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if user.has_full_access:
+            return qs
+        return qs.filter(website_id__in=visible_websites(user).values('id'))
     search_fields = ['application_name', 'username', 'hosting_provider', 'domain_provider']
     filterset_fields = ['website', 'hosting_provider', 'domain_provider']
 

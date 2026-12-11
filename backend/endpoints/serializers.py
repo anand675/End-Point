@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from .access import visible_servers
 from .services.ppk import normalize_private_key
 from .models import (
     DailyChecklistRecord,
@@ -18,15 +19,21 @@ class ServerSerializer(serializers.ModelSerializer):
     has_password = serializers.BooleanField(read_only=True)
     has_pem_key = serializers.BooleanField(read_only=True)
     website_count = serializers.IntegerField(read_only=True, default=0)
+    can_edit = serializers.SerializerMethodField()
 
     class Meta:
         model = Server
         fields = [
             'id', 'name', 'host', 'port', 'username', 'auth_type', 'password', 'pem_key', 'pem_filename',
             'has_password', 'has_pem_key', 'description', 'last_tested_at', 'last_test_ok',
-            'last_test_message', 'website_count', 'created_at',
+            'last_test_message', 'website_count', 'can_edit', 'created_at',
         ]
         read_only_fields = ['id', 'last_tested_at', 'last_test_ok', 'last_test_message', 'created_at']
+
+    def get_can_edit(self, obj) -> bool:
+        user = getattr(self.context.get('request'), 'user', None)
+        return bool(user and user.is_authenticated and user.can_manage_servers
+                    and (user.has_full_access or obj.created_by_id == user.id))
 
     def validate_host(self, value):
         value = value.strip()
@@ -128,6 +135,12 @@ class WebsiteSerializer(serializers.ModelSerializer):
         return (obj.ssl_expiry_date - timezone.localdate()).days
 
     def validate(self, attrs):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if user is not None and user.is_authenticated and not user.has_full_access:
+            chosen = attrs['server'] if 'server' in attrs else (self.instance.server if self.instance else None)
+            if not chosen or not visible_servers(user).filter(pk=chosen.pk).exists():
+                raise serializers.ValidationError({'server': 'Choose one of the servers you have been given access to.'})
         server = attrs.get('server')
         if server:
             attrs['server_name'] = server.name  # keeps reports readable

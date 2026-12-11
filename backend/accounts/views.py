@@ -90,3 +90,8 @@ class ActivityLogViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     search_fields = ['action', 'resource_type', 'details', 'user__username']
     filterset_fields = ['action', 'resource_type', 'user']
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        return qs if user.has_full_access else qs.filter(user=user)
