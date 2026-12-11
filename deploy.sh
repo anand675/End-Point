@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Endpoint Manager - post-deploy script. Works from ANY location:
-#   * in the repo root (where BDMS puts it), in deploy/scripts/, or kept OUTSIDE the repo folder
+#   * in the repo root (next to README.md, where BDMS puts it), or kept OUTSIDE the repo folder
 #   * it finds the project itself (a folder containing backend/manage.py)
 # Override detection with:  PROJECT_DIR=/path/to/End-Point bash deploy.sh
 # Preview what it detected: DRY_RUN=1 bash deploy.sh
