@@ -64,7 +64,7 @@ export default function DashboardPage() {
   return (
     <>
       <PageHeader
-        title="Dashboard" subtitle={`Live overview of all monitored endpoints · refreshes every 30 s${updatedAt ? ` · updated ${updatedAt.toLocaleTimeString()}` : ''}`}
+        title="Dashboard" subtitle={`Live overview of all monitored endpoints · auto-refreshing${updatedAt ? ` · updated ${updatedAt.toLocaleTimeString()}` : ''}`}
         actions={<>
           <Button onClick={reload}><RefreshCw size={15} /> Refresh</Button>
           {user?.can_update_status && <Button variant="primary" disabled={busy} onClick={checkAll}>{busy ? 'Checking…' : 'Check all now'}</Button>}

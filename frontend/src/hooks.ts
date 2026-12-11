@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
 
+// ---- shared registry: every page that wants live data registers its quiet reload here ----
+const refreshers = new Set<() => void>()
+const listeners = new Set<() => void>()
+const notify = () => listeners.forEach(l => l())
+export function registerRefresher(fn: () => void) {
+  refreshers.add(fn); notify()
+  return () => { refreshers.delete(fn); notify() }
+}
+export const refreshAll = () => refreshers.forEach(fn => fn())
+export const subscribeRefreshers = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+export const refresherCount = () => refreshers.size
+
 /** Fetch on mount / when deps change; exposes reload and error.
  *  Pass `refreshMs` to also re-fetch quietly on a timer (and when the tab becomes visible again). */
 export function useFetch<T>(fn: () => Promise<T>, deps: unknown[] = [], refreshMs?: number) {
@@ -17,16 +29,13 @@ export function useFetch<T>(fn: () => Promise<T>, deps: unknown[] = [], refreshM
 
   useEffect(reload, [reload])
 
-  // quiet background refresh: no spinner, keeps the current data if a refresh fails
+  // quiet background refresh, driven by the shared 30 s countdown pill (components/AutoRefresh.tsx)
   useEffect(() => {
     if (!refreshMs) return
     const silent = () => {
-      if (document.visibilityState !== 'visible') return
       run().then(d => { setData(d); setError(''); setUpdatedAt(new Date()) }).catch(() => { /* keep showing the last data */ })
     }
-    const t = setInterval(silent, refreshMs)
-    document.addEventListener('visibilitychange', silent)
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', silent) }
+    return registerRefresher(silent)
   }, [run, refreshMs])
 
   return { data, error, loading, reload, updatedAt }

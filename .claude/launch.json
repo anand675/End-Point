@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "e2e-frontend",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "cd frontend && set VITE_API_PROXY=http://127.0.0.1:8473&& npx vite --port 5199 --host 127.0.0.1 --bypass-lock"],
+      "port": 5199
+    }
+  ]
+}

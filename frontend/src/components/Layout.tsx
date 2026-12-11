@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth'
 import { AlertsProvider, NotificationBell } from './alerts'
+import AutoRefresh from './AutoRefresh'
 
 export default function Layout() {
   const { user, logout } = useAuth()
@@ -57,6 +58,7 @@ export default function Layout() {
         </div>
         <main className="mx-auto max-w-7xl p-4 sm:p-6"><Outlet /></main>
       </div>
+      <AutoRefresh />
     </div>
     </AlertsProvider>
   )
