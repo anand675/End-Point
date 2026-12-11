@@ -1,0 +1,137 @@
+import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert, Wrench } from 'lucide-react'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { get, post } from '../api'
+import { useAuth } from '../auth'
+import { Button, Card, Empty, ErrorMsg, PageHeader, Spinner, StatusBadge, STATUS_DOT, fmtDate } from '../components/ui'
+import { useFetch } from '../hooks'
+import { STATUS_LABEL, STATUSES, type Dashboard } from '../types'
+
+function Stat({ label, value, icon, tone }: { label: string; value: string | number; icon: React.ReactNode; tone: string }) {
+  return (
+    <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className={`rounded-lg p-2.5 ${tone}`}>{icon}</div>
+      <div>
+        <div className="text-2xl font-semibold text-slate-900">{value}</div>
+        <div className="text-xs text-slate-500">{label}</div>
+      </div>
+    </div>
+  )
+}
+
+function Trend({ data }: { data: Dashboard['trend'] }) {
+  return (
+    <div className="flex h-40 items-end gap-1.5" role="img" aria-label="14 day status trend">
+      {data.map(d => {
+        const total = STATUSES.reduce((n, s) => n + d[s], 0)
+        return (
+          <div key={d.date} className="flex h-full flex-1 flex-col justify-end" title={`${d.date}: ${STATUSES.map(s => `${STATUS_LABEL[s]} ${d[s]}`).join(', ')}`}>
+            {total === 0 ? <div className="h-1 rounded bg-slate-100" /> : (
+              <div className="flex flex-col-reverse overflow-hidden rounded" style={{ height: '100%' }}>
+                {STATUSES.map(s => d[s] > 0 && <div key={s} className={STATUS_DOT[s]} style={{ flex: d[s] }} />)}
+              </div>
+            )}
+            <div className="mt-1 text-center text-[10px] text-slate-400">{d.date.slice(8)}</div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+export default function DashboardPage() {
+  const { user } = useAuth()
+  const { data, error, loading, reload } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'))
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+
+  async function checkAll() {
+    setBusy(true); setMsg('')
+    try {
+      const r = await post<{ checked: number }>('/endpoints/websites/check_all/')
+      setMsg(`Checked ${r.checked} websites.`)
+      reload()
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed') } finally { setBusy(false) }
+  }
+
+  if (loading && !data) return <Spinner />
+  if (error) return <ErrorMsg>{error}</ErrorMsg>
+  if (!data) return null
+
+  return (
+    <>
+      <PageHeader
+        title="Dashboard" subtitle="Live overview of all monitored endpoints"
+        actions={<>
+          <Button onClick={reload}><RefreshCw size={15} /> Refresh</Button>
+          {user?.can_update_status && <Button variant="primary" disabled={busy} onClick={checkAll}>{busy ? 'Checking…' : 'Check all now'}</Button>}
+        </>}
+      />
+      {msg && <div className="mb-4 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-800">{msg}</div>}
+
+      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stat label="Working" value={data.by_status.WORKING} icon={<CheckCircle2 size={20} />} tone="bg-emerald-100 text-emerald-700" />
+        <Stat label="Not working" value={data.by_status.NOT_WORKING} icon={<AlertTriangle size={20} />} tone="bg-red-100 text-red-700" />
+        <Stat label="Under maintenance" value={data.by_status.UNDER_MAINTENANCE} icon={<Wrench size={20} />} tone="bg-amber-100 text-amber-700" />
+        <Stat label="Pending verification" value={data.by_status.PENDING_VERIFICATION} icon={<Clock size={20} />} tone="bg-slate-100 text-slate-600" />
+      </div>
+
+      <div className="mb-6 grid gap-4 lg:grid-cols-3">
+        <Card title="Last 14 days" className="lg:col-span-2"><Trend data={data.trend} /></Card>
+        <Card title="Last 24 hours">
+          <dl className="space-y-3 text-sm">
+            <div className="flex justify-between"><dt className="text-slate-500">Total websites</dt><dd className="font-medium">{data.total}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Uptime</dt><dd className="font-medium">{data.uptime_24h_percent === null ? '—' : `${data.uptime_24h_percent}%`}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Checks run</dt><dd className="font-medium">{data.checks_24h}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Avg response</dt><dd className="font-medium">{data.avg_response_ms_24h === null ? '—' : `${data.avg_response_ms_24h} ms`}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Never checked</dt><dd className="font-medium">{data.never_checked}</dd></div>
+          </dl>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="Failing endpoints" actions={<Link className="text-xs text-indigo-600" to="/websites">View all</Link>}>
+          {data.failing.length === 0 ? <Empty>Nothing is failing. 🎉</Empty> : (
+            <ul className="divide-y divide-slate-100">
+              {data.failing.map(w => (
+                <li key={w.id} className="flex items-start justify-between gap-3 py-2 text-sm">
+                  <div className="min-w-0">
+                    <div className="font-medium">{w.application_name}</div>
+                    <div className="truncate text-xs text-slate-500">{w.last_error_message || w.endpoint_url}</div>
+                  </div>
+                  <span className="shrink-0 text-xs text-slate-400">{fmtDate(w.last_checked_at)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+        <Card title={`SSL expiring within ${data.ssl_warning_days} days`}>
+          {data.ssl_expiring.length === 0 ? <Empty>No certificates expiring soon.</Empty> : (
+            <ul className="divide-y divide-slate-100">
+              {data.ssl_expiring.map(w => (
+                <li key={w.id} className="flex items-center justify-between py-2 text-sm">
+                  <span className="flex items-center gap-2"><ShieldAlert size={15} className={(w.ssl_days_remaining ?? 0) < 7 ? 'text-red-500' : 'text-amber-500'} />{w.application_name}</span>
+                  <span className="text-xs text-slate-500">{w.ssl_expiry_date} ({w.ssl_days_remaining}d)</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+        <Card title="Recent checks" className="lg:col-span-2" actions={<Link className="text-xs text-indigo-600" to="/checks">View all checks</Link>}>
+          {data.recent_activity.length === 0 ? <Empty>No checks recorded yet.</Empty> : (
+            <ul className="divide-y divide-slate-100">
+              {data.recent_activity.map(h => (
+                <li key={h.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                  <span className="font-medium">{h.application_name}</span>
+                  <StatusBadge status={h.status} />
+                  <span className="text-xs text-slate-500">{h.source_display} · {h.checked_by_username}</span>
+                  <span className="text-xs text-slate-400">{fmtDate(h.checked_at)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+    </>
+  )
+}

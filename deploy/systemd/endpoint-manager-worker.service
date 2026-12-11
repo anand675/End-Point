@@ -1,0 +1,13 @@
+[Unit]
+Description=Bizentrix Endpoint Manager (celery worker + beat)
+After=network.target redis.service
+
+[Service]
+User=endpoints
+WorkingDirectory=/opt/endpoint-manager/backend
+EnvironmentFile=/opt/endpoint-manager/backend/.env
+ExecStart=/opt/endpoint-manager/backend/.venv/bin/celery -A config worker --beat -l info
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,518 @@
+import datetime
+from io import BytesIO
+from unittest import mock
+
+import openpyxl
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from accounts.models import User
+from endpoints.models import DailyChecklistRecord, MonitoringHistory, Server, Website
+from endpoints.services.monitor import check_website_endpoint
+from endpoints.tasks import run_scheduled_monitoring
+
+
+def make_user(role, **kw):
+    return User.objects.create_user(username=f'u_{role.lower()}', password='Passw0rd!xyz', role=role, **kw)
+
+
+def make_site(name='App', url='https://example.com', **kw):
+    return Website.objects.create(application_name=name, website_url=url, endpoint_url=url, **kw)
+
+
+class FakeResp:
+    def __init__(self, code=200, headers=None, payload=None):
+        self.status_code = code
+        self.reason = 'OK'
+        self.headers = headers or {}
+        self._payload = payload
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError
+        return self._payload
+
+
+@override_settings(DEBUG=True)
+class MonitorTests(TestCase):
+    def test_serial_numbers_increment(self):
+        a, b = make_site('A', 'https://a.com'), make_site('B', 'https://b.com')
+        self.assertEqual((a.serial_number, b.serial_number), (1, 2))
+
+    @mock.patch('endpoints.services.monitor._fetch_ssl_expiry', return_value=None)
+    @mock.patch('endpoints.services.monitor.requests.get', return_value=FakeResp(200))
+    def test_working_check_records_history_and_daily(self, *_):
+        site = make_site()
+        h = check_website_endpoint(site)
+        site.refresh_from_db()
+        self.assertEqual(site.current_status, Website.Status.WORKING)
+        self.assertTrue(h.is_available)
+        self.assertEqual(DailyChecklistRecord.objects.filter(website=site).count(), 1)
+
+    @mock.patch('endpoints.services.monitor._fetch_ssl_expiry', return_value=None)
+    @mock.patch('endpoints.services.monitor.requests.get',
+                return_value=FakeResp(200, {'Content-Type': 'application/json'}, {'status': 'down'}))
+    def test_json_payload_down_marks_failed(self, *_):
+        site = make_site()
+        check_website_endpoint(site)
+        site.refresh_from_db()
+        self.assertEqual(site.current_status, Website.Status.NOT_WORKING)
+
+    @mock.patch('endpoints.services.monitor._fetch_ssl_expiry', return_value=None)
+    @mock.patch('endpoints.services.monitor.requests.get', return_value=FakeResp(200))
+    def test_auto_check_keeps_maintenance(self, *_):
+        site = make_site(current_status=Website.Status.UNDER_MAINTENANCE)
+        check_website_endpoint(site, source=MonitoringHistory.Source.AUTO)
+        site.refresh_from_db()
+        self.assertEqual(site.current_status, Website.Status.UNDER_MAINTENANCE)
+
+    @mock.patch('endpoints.tasks.check_website_endpoint')
+    def test_scheduler_respects_interval(self, check):
+        due = make_site('Due', 'https://due.com', check_interval_minutes=5)
+        fresh = make_site('Fresh', 'https://fresh.com', check_interval_minutes=5,
+                          last_checked_at=timezone.now())
+        stale = make_site('Stale', 'https://stale.com', check_interval_minutes=5,
+                          last_checked_at=timezone.now() - datetime.timedelta(minutes=10))
+        self.assertEqual(run_scheduled_monitoring(), 2)
+        called = {c.args[0].pk for c in check.call_args_list}
+        self.assertEqual(called, {due.pk, stale.pk})
+        self.assertNotIn(fresh.pk, called)
+
+
+@override_settings(DEBUG=True)
+class ApiTests(TestCase):
+    def setUp(self):
+        self.admin = make_user('ADMIN')
+        self.viewer = make_user('VIEWER')
+        self.dev = make_user('DEVELOPER')
+        self.client = APIClient()
+
+    def test_requires_auth(self):
+        self.assertEqual(self.client.get('/api/endpoints/websites/').status_code, 401)
+
+    def test_viewer_cannot_create_but_admin_can(self):
+        payload = {'application_name': 'X', 'website_url': 'https://x.com', 'endpoint_url': 'https://x.com',
+                   'admin_password': 'secret'}
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.client.post('/api/endpoints/websites/', payload).status_code, 403)
+        self.client.force_authenticate(self.admin)
+        r = self.client.post('/api/endpoints/websites/', payload)
+        self.assertEqual(r.status_code, 201)
+        self.assertNotIn('admin_password', r.data)
+        self.assertTrue(r.data['has_admin_password'])
+        self.assertNotIn('secret', str(r.data))
+
+    PEM = '-----BEGIN RSA PRIVATE KEY-----\nabc123\n-----END RSA PRIVATE KEY-----\n'
+
+    def test_pem_key_stored_encrypted_and_never_returned(self):
+        self.client.force_authenticate(self.admin)
+        r = self.client.post('/api/endpoints/websites/', {
+            'application_name': 'K', 'website_url': 'https://k.com',
+            'pem_key': self.PEM, 'pem_filename': 'k.pem'})
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertTrue(r.data['has_pem_key'])
+        self.assertNotIn('abc123', str(r.data))
+        site = Website.objects.get(pk=r.data['id'])
+        self.assertNotIn('abc123', site.pem_key_encrypted)
+        self.assertEqual(site.get_pem_key(), self.PEM)
+
+    def test_pem_rejects_non_private_key(self):
+        self.client.force_authenticate(self.admin)
+        r = self.client.post('/api/endpoints/websites/', {
+            'application_name': 'K', 'website_url': 'https://k.com', 'pem_key': 'hello'})
+        self.assertEqual(r.status_code, 400)
+
+    def test_pem_download_needs_vault_access_and_reauth_and_can_be_removed(self):
+        site = make_site()
+        site.set_pem_key(self.PEM, 'k.pem')
+        site.save()
+        url = f'/api/endpoints/websites/{site.id}/download_pem/'
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(url, {'password': 'Passw0rd!xyz'}).status_code, 403)  # no vault access
+        self.admin.can_access_credentials = True
+        self.admin.save()
+        self.assertEqual(self.client.post(url, {'password': 'bad'}).status_code, 403)
+        r = self.client.post(url, {'password': 'Passw0rd!xyz'})
+        self.assertEqual(r.data['content'], self.PEM)
+        self.assertEqual(r.data['filename'], 'k.pem')
+        # removal
+        r = self.client.patch(f'/api/endpoints/websites/{site.id}/', {'remove_pem_key': True})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertFalse(r.data['has_pem_key'])
+
+    def test_endpoint_defaults_to_website_url(self):
+        self.client.force_authenticate(self.admin)
+        r = self.client.post('/api/endpoints/websites/', {'application_name': 'Mini', 'website_url': 'https://mini.com'})
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data['endpoint_url'], 'https://mini.com')
+
+    def test_developer_can_update_status_not_delete(self):
+        site = make_site()
+        self.client.force_authenticate(self.dev)
+        r = self.client.post(f'/api/endpoints/websites/{site.id}/update_status/',
+                             {'status': 'UNDER_MAINTENANCE', 'notes': 'patching'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(DailyChecklistRecord.objects.get(website=site).status, 'UNDER_MAINTENANCE')
+        self.assertEqual(self.client.delete(f'/api/endpoints/websites/{site.id}/').status_code, 403)
+
+    def test_viewer_cannot_update_status(self):
+        site = make_site()
+        self.client.force_authenticate(self.viewer)
+        r = self.client.post(f'/api/endpoints/websites/{site.id}/update_status/', {'status': 'WORKING'})
+        self.assertEqual(r.status_code, 403)
+
+    def test_checklist_record_rejects_future(self):
+        site = make_site()
+        self.client.force_authenticate(self.dev)
+        future = (timezone.localdate() + datetime.timedelta(days=2)).isoformat()
+        r = self.client.post('/api/endpoints/checklist/record/',
+                             {'website': site.id, 'status': 'WORKING', 'date': future})
+        self.assertEqual(r.status_code, 400)
+
+    def test_checklist_sheet_includes_unchecked(self):
+        make_site()
+        self.client.force_authenticate(self.viewer)
+        r = self.client.get('/api/endpoints/checklist/sheet/')
+        self.assertEqual(len(r.data['rows']), 1)
+        self.assertIsNone(r.data['rows'][0]['record'])
+
+    def test_dashboard(self):
+        make_site(current_status=Website.Status.NOT_WORKING)
+        self.client.force_authenticate(self.viewer)
+        r = self.client.get('/api/endpoints/dashboard/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['total'], 1)
+        self.assertEqual(r.data['by_status']['NOT_WORKING'], 1)
+        self.assertEqual(len(r.data['trend']), 14)
+
+    def test_reports(self):
+        make_site()
+        self.client.force_authenticate(self.viewer)
+        for fmt in ('xlsx', 'pdf'):
+            r = self.client.get(f'/api/endpoints/reports/daily/?file_type={fmt}')
+            self.assertEqual(r.status_code, 200, fmt)
+        self.assertEqual(self.client.get('/api/endpoints/reports/nope/').status_code, 400)
+        self.assertEqual(self.client.get('/api/endpoints/reports/daily/?date=bad').status_code, 400)
+
+    def test_reveal_admin_password_needs_credential_access_and_reauth(self):
+        site = make_site()
+        site.set_admin_password('hunter2')
+        site.save()
+        url = f'/api/endpoints/websites/{site.id}/reveal_admin_password/'
+        self.client.force_authenticate(self.admin)  # no vault permission
+        self.assertEqual(self.client.post(url, {'password': 'Passw0rd!xyz'}).status_code, 403)
+        self.admin.can_access_credentials = True
+        self.admin.save()
+        self.assertEqual(self.client.post(url, {'password': 'wrong'}).status_code, 403)
+        r = self.client.post(url, {'password': 'Passw0rd!xyz'})
+        self.assertEqual(r.data['password'], 'hunter2')
+
+    def test_excel_import_dry_run_then_confirm(self):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = '2026-01-05'
+        ws.append(['Application Name', 'Endpoint', 'Status', 'Notes'])
+        ws.append(['Alpha', 'alpha.example.com', 'Working', ''])
+        ws.append(['Beta', 'beta.example.com', 'Down', 'oops'])
+        buf = BytesIO()
+        wb.save(buf)
+        self.client.force_authenticate(self.admin)
+
+        def upload(confirm):
+            f = SimpleUploadedFile('x.xlsx', buf.getvalue())
+            return self.client.post('/api/endpoints/import-excel/', {'file': f, 'confirm': confirm}, format='multipart')
+
+        r = upload('false')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['new_applications_count'], 2)
+        self.assertEqual(Website.objects.count(), 0)
+        r = upload('true')
+        self.assertEqual(r.data['imported_apps_count'], 2)
+        self.assertEqual(Website.objects.count(), 2)
+        r = upload('true')  # idempotent
+        self.assertEqual(r.data['imported_apps_count'], 0)
+        self.assertEqual(r.data['skipped_existing_dates'], 2)
+
+
+PEM = '-----BEGIN RSA PRIVATE KEY-----\nabc123\n-----END RSA PRIVATE KEY-----\n'
+
+
+@override_settings(DEBUG=True)
+class ServerTests(TestCase):
+    def setUp(self):
+        self.vault_user = make_user('ADMIN', can_access_credentials=True)
+        self.plain_user = User.objects.create_user(username='plain', password='Passw0rd!xyz', role='DEVOPS')
+        self.client = APIClient()
+        self.payload = {'name': 'Prod 1', 'host': '10.0.0.5', 'port': 22, 'username': 'ubuntu',
+                        'auth_type': 'PASSWORD', 'password': 's3cret'}
+
+    def test_create_hides_secret_and_encrypts(self):
+        self.client.force_authenticate(self.vault_user)
+        r = self.client.post('/api/endpoints/servers/', self.payload)
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertTrue(r.data['has_password'])
+        self.assertNotIn('s3cret', str(r.data))
+        srv = Server.objects.get()
+        self.assertNotIn('s3cret', srv.password_encrypted)
+        self.assertEqual(srv.get_password(), 's3cret')
+
+    def test_requires_secret_for_chosen_method(self):
+        self.client.force_authenticate(self.vault_user)
+        bad = dict(self.payload, auth_type='PEM')
+        del bad['password']
+        self.assertEqual(self.client.post('/api/endpoints/servers/', bad).status_code, 400)
+        bad2 = dict(self.payload, host='ssh://user@host')
+        self.assertEqual(self.client.post('/api/endpoints/servers/', bad2).status_code, 400)
+
+    def test_users_without_vault_access_can_list_but_not_manage_or_test(self):
+        Server.objects.create(name='S', host='h', username='u')
+        self.client.force_authenticate(self.plain_user)
+        self.assertEqual(self.client.get('/api/endpoints/servers/').status_code, 200)
+        self.assertEqual(len(self.client.get('/api/endpoints/servers/options/').data), 1)
+        self.assertEqual(self.client.post('/api/endpoints/servers/', self.payload).status_code, 403)
+        self.assertEqual(self.client.post('/api/endpoints/servers/test/', {'host': 'h', 'username': 'u', 'password': 'p'}).status_code, 403)
+
+    @mock.patch('endpoints.views.test_ssh_connection', return_value=(True, 'Connected', 12))
+    def test_saved_server_test_records_result_using_stored_secret(self, ssh):
+        self.client.force_authenticate(self.vault_user)
+        sid = self.client.post('/api/endpoints/servers/', self.payload).data['id']
+        r = self.client.post('/api/endpoints/servers/test/', {'id': sid})
+        self.assertTrue(r.data['ok'])
+        self.assertEqual(ssh.call_args.kwargs['password'], 's3cret')
+        srv = Server.objects.get(pk=sid)
+        self.assertTrue(srv.last_test_ok)
+        self.assertIsNotNone(srv.last_tested_at)
+
+    @mock.patch('endpoints.views.test_ssh_connection', return_value=(False, 'Authentication failed', None))
+    def test_unsaved_test_and_failure_recorded(self, ssh):
+        self.client.force_authenticate(self.vault_user)
+        r = self.client.post('/api/endpoints/servers/test/', {'host': '1.2.3.4', 'username': 'root', 'password': 'x'})
+        self.assertFalse(r.data['ok'])
+        self.assertEqual(Server.objects.count(), 0)
+
+    def test_website_picks_server_and_gets_label(self):
+        self.client.force_authenticate(self.vault_user)
+        sid = self.client.post('/api/endpoints/servers/', self.payload).data['id']
+        r = self.client.post('/api/endpoints/websites/', {
+            'application_name': 'A', 'website_url': 'https://a.com', 'server': sid})
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data['server_label'], 'Prod 1')
+        self.assertEqual(r.data['server_name'], 'Prod 1')
+        # deleting the server detaches, not deletes, the website
+        self.client.delete(f'/api/endpoints/servers/{sid}/')
+        self.assertEqual(Website.objects.get().server, None)
+
+    def test_switching_auth_method_clears_old_secret(self):
+        self.client.force_authenticate(self.vault_user)
+        sid = self.client.post('/api/endpoints/servers/', self.payload).data['id']
+        r = self.client.patch(f'/api/endpoints/servers/{sid}/', {'auth_type': 'PEM', 'pem_key': PEM, 'pem_filename': 'k.pem'})
+        self.assertEqual(r.status_code, 200, r.data)
+        srv = Server.objects.get(pk=sid)
+        self.assertEqual(srv.password_encrypted, '')
+        self.assertEqual(srv.get_pem_key(), PEM)
+
+
+class SshServiceTests(TestCase):
+    def test_requires_credentials(self):
+        from endpoints.services.ssh import test_ssh_connection
+        ok, msg, _ = test_ssh_connection('h', 22, 'u')
+        self.assertFalse(ok)
+
+    def test_bad_key_is_reported_not_raised(self):
+        from endpoints.services.ssh import test_ssh_connection
+        ok, msg, _ = test_ssh_connection('h', 22, 'u', pem=PEM)
+        self.assertFalse(ok)
+        self.assertIn('key', msg.lower())
+
+    @mock.patch('endpoints.services.ssh.paramiko.SSHClient')
+    def test_success_and_auth_failure(self, client_cls):
+        import paramiko
+        from endpoints.services.ssh import test_ssh_connection
+        ok, msg, ms = test_ssh_connection('h', 22, 'u', password='p')
+        self.assertTrue(ok)
+        client_cls.return_value.connect.side_effect = paramiko.AuthenticationException()
+        ok, msg, _ = test_ssh_connection('h', 22, 'u', password='bad')
+        self.assertFalse(ok)
+        self.assertIn('Authentication failed', msg)
+
+
+@override_settings(DEBUG=True)
+class BulkAddTests(TestCase):
+    def setUp(self):
+        self.admin = make_user('ADMIN')
+        self.viewer = make_user('VIEWER')
+        self.server = Server.objects.create(name='Test Box', host='10.0.0.9', username='u')
+        self.client = APIClient()
+        self.client.force_authenticate(self.admin)
+        self.url = '/api/endpoints/websites/bulk/'
+
+    def post(self, **kw):
+        return self.client.post(self.url, kw, format='multipart')
+
+    def test_preview_does_not_save_then_confirm_creates_on_server(self):
+        text = 'Alpha, alpha.example.com\nBeta\thttps://beta.example.com/health\nGamma https://gamma.example.com'
+        r = self.post(text=text, server=self.server.id, environment='TESTING')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data['counts']['new'], 3)
+        self.assertEqual(Website.objects.count(), 0)
+        r = self.post(text=text, server=self.server.id, environment='TESTING', confirm='true')
+        self.assertEqual(r.data['created'], 3)
+        a = Website.objects.get(application_name='Alpha')
+        self.assertEqual(a.endpoint_url, 'https://alpha.example.com')
+        self.assertEqual(a.server, self.server)
+        self.assertEqual(a.environment, 'TESTING')
+        self.assertEqual(a.server_name, 'Test Box')
+
+    def test_flags_invalid_existing_and_repeated_rows(self):
+        make_site('Existing', 'https://e.com')
+        text = 'Existing, e2.com\nNew1, new1.com\nnew1, other.com\nBadUrl, notaurl\n, x.com'
+        r = self.post(text=text, confirm='true')
+        c = r.data['counts']
+        self.assertEqual((c['new'], c['exists'], c['duplicate'], c['invalid']), (1, 1, 1, 2))
+        self.assertEqual(Website.objects.count(), 2)  # Existing + New1
+
+    def test_csv_file_with_header(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        csv_bytes = b'Application Name,Endpoint URL\nOne,one.test.com\nTwo,two.test.com\n'
+        f = SimpleUploadedFile('apps.csv', csv_bytes)
+        r = self.post(file=f, confirm='true')
+        self.assertEqual(r.data['created'], 2, r.data)
+
+    def test_excel_file(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['Name', 'Endpoint'])
+        ws.append(['X1', 'x1.test.com'])
+        ws.append(['X2', 'x2.test.com'])
+        buf = BytesIO()
+        wb.save(buf)
+        r = self.post(file=SimpleUploadedFile('a.xlsx', buf.getvalue()), confirm='true')
+        self.assertEqual(r.data['created'], 2, r.data)
+
+    def test_viewer_forbidden_and_empty_rejected(self):
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.post(text='A, a.com').status_code, 403)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.post(text='   ').status_code, 400)
+        self.assertEqual(self.post(text='A, a.com', server=9999).status_code, 400)
+
+
+@override_settings(DEBUG=True)
+class BulkDeleteTests(TestCase):
+    def setUp(self):
+        self.admin = make_user('ADMIN')
+        self.viewer = make_user('VIEWER')
+        self.client = APIClient()
+        self.client.force_authenticate(self.admin)
+        self.url = '/api/endpoints/websites/bulk_delete/'
+        for i in range(5):
+            make_site(f'S{i}', f'https://s{i}.com')
+
+    def test_delete_selected_ids_only(self):
+        ids = list(Website.objects.values_list('id', flat=True))[:2]
+        r = self.client.post(self.url, {'ids': ids}, format='json')
+        self.assertEqual(r.data['deleted'], 2)
+        self.assertEqual(Website.objects.count(), 3)
+
+    def test_delete_all_matching_filter_leaves_others(self):
+        Website.objects.filter(application_name__in=['S0', 'S1']).update(environment='TESTING')
+        r = self.client.post(self.url + '?environment=TESTING', {'all': True}, format='json')
+        self.assertEqual(r.data['deleted'], 2)
+        self.assertEqual(Website.objects.count(), 3)
+
+    def test_delete_all_without_filter_and_history_removed(self):
+        site = Website.objects.first()
+        MonitoringHistory.objects.create(website=site, status='WORKING')
+        r = self.client.post(self.url, {'all': True}, format='json')
+        self.assertEqual(r.data['deleted'], 5)
+        self.assertEqual(MonitoringHistory.objects.count(), 0)
+
+    def test_permission_and_validation(self):
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.client.post(self.url, {'all': True}, format='json').status_code, 403)
+        self.assertEqual(Website.objects.count(), 5)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.post(self.url, {'ids': []}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {'ids': ['x']}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(self.url, {}, format='json').status_code, 400)
+
+
+def _ppk_text(key_type, pub_blob, priv_blob, encryption='none'):
+    import base64
+    def wrap(b):
+        enc = base64.b64encode(b).decode()
+        return [enc[i:i + 64] for i in range(0, len(enc), 64)]
+    pub, priv = wrap(pub_blob), wrap(priv_blob)
+    return '\n'.join([f'PuTTY-User-Key-File-2: {key_type}', f'Encryption: {encryption}', 'Comment: test',
+                      f'Public-Lines: {len(pub)}', *pub, f'Private-Lines: {len(priv)}', *priv, 'Private-MAC: 00']) + '\n'
+
+
+def _s(b):
+    import struct
+    return struct.pack('>I', len(b)) + b
+
+
+def _mp(n):
+    b = n.to_bytes((n.bit_length() + 8) // 8, 'big')
+    return _s(b)
+
+
+@override_settings(DEBUG=True)
+class PpkTests(TestCase):
+    def test_rsa_ppk_converts_to_same_key_and_paramiko_can_load_it(self):
+        import io as _io
+        import paramiko
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from endpoints.services.ppk import normalize_private_key
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        nums = key.private_numbers()
+        pub = _s(b'ssh-rsa') + _mp(nums.public_numbers.e) + _mp(nums.public_numbers.n)
+        priv = _mp(nums.d) + _mp(nums.p) + _mp(nums.q) + _mp(nums.iqmp)
+        pem = normalize_private_key(_ppk_text('ssh-rsa', pub, priv))
+        self.assertIn('BEGIN RSA PRIVATE KEY', pem)
+        back = serialization.load_pem_private_key(pem.encode(), None)
+        self.assertEqual(back.private_numbers(), nums)
+        loaded = paramiko.RSAKey.from_private_key(_io.StringIO(pem))
+        self.assertEqual(loaded.get_bits(), 2048)
+
+    def test_ed25519_ppk(self):
+        import io as _io
+        import paramiko
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+        from endpoints.services.ppk import normalize_private_key
+        key = ed25519.Ed25519PrivateKey.generate()
+        seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+        pubraw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        pem = normalize_private_key(_ppk_text('ssh-ed25519', _s(b'ssh-ed25519') + _s(pubraw), _s(seed)))
+        self.assertIn('OPENSSH PRIVATE KEY', pem)
+        paramiko.Ed25519Key.from_private_key(_io.StringIO(pem))
+
+    def test_encrypted_and_garbage_rejected_pem_passthrough(self):
+        from endpoints.services.ppk import normalize_private_key
+        with self.assertRaises(ValueError) as cm:
+            normalize_private_key(_ppk_text('ssh-rsa', b'x', b'y', encryption='aes256-cbc'))
+        self.assertIn('passphrase', str(cm.exception))
+        with self.assertRaises(ValueError):
+            normalize_private_key('PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\nPublic-Lines: 1\n!!!\nPrivate-Lines: 1\n!!!')
+        with self.assertRaises(ValueError):
+            normalize_private_key('hello')
+        self.assertEqual(normalize_private_key(PEM), PEM)
+
+    def test_server_accepts_ppk_upload_and_stores_converted_pem(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        n = key.private_numbers()
+        ppk = _ppk_text('ssh-rsa', _s(b'ssh-rsa') + _mp(n.public_numbers.e) + _mp(n.public_numbers.n),
+                        _mp(n.d) + _mp(n.p) + _mp(n.q) + _mp(n.iqmp))
+        user = make_user('ADMIN', can_access_credentials=True)
+        c = APIClient()
+        c.force_authenticate(user)
+        r = c.post('/api/endpoints/servers/', {'name': 'P', 'host': '1.2.3.4', 'username': 'u',
+                                                'auth_type': 'PEM', 'pem_key': ppk, 'pem_filename': 'k.ppk'}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertIn('BEGIN RSA PRIVATE KEY', Server.objects.get().get_pem_key())

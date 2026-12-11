@@ -1,0 +1,13 @@
+[Unit]
+Description=Bizentrix Endpoint Manager (gunicorn)
+After=network.target postgresql.service redis.service
+
+[Service]
+User=endpoints
+WorkingDirectory=/opt/endpoint-manager/backend
+EnvironmentFile=/opt/endpoint-manager/backend/.env
+ExecStart=/opt/endpoint-manager/backend/.venv/bin/gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 3
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
