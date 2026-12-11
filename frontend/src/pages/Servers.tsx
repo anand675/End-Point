@@ -110,7 +110,7 @@ export default function ServersPage() {
   const { user } = useAuth()
   const canAdd = !!user?.can_manage_servers
   const [page, setPage] = useState(1)
-  const { data, loading, error, reload } = useFetch(() => get<Page<Server>>(`/endpoints/servers/?page=${page}`), [page])
+  const { data, loading, error, reload } = useFetch(() => get<Page<Server>>(`/endpoints/servers/?page=${page}`), [page], 30000)
   const [editing, setEditing] = useState<Form | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
   const [msg, setMsg] = useState('')

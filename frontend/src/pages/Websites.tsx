@@ -26,6 +26,8 @@ function WebsiteForm({ initial, onDone, onClose }: { initial: Form; onDone: () =
   const [busy, setBusy] = useState(false)
   const [more, setMore] = useState(!!initial.id)
   const servers = useFetch(() => get<ServerOption[]>('/endpoints/servers/options/'))
+  const { user: me } = useAuth()
+  const owners = useFetch(() => me?.has_full_access ? get<{ id: number; username: string }[]>('/auth/users/options/') : Promise.resolve([]), [me?.id])
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF(p => ({ ...p, [k]: v }))
   const editing = !!f.id
 
@@ -66,6 +68,14 @@ function WebsiteForm({ initial, onDone, onClose }: { initial: Form; onDone: () =
               ))}
             </Select>
           </Field>
+          {me?.has_full_access && (
+            <Field label="Alert owner" hint="Gets this application's down/up popup and voice, along with admins">
+              <Select value={f.created_by ?? ''} onChange={e => set('created_by', e.target.value ? Number(e.target.value) : null)}>
+                <option value="">Me (default)</option>
+                {owners.data?.map(u => <option key={u.id} value={u.id}>{u.username}</option>)}
+              </Select>
+            </Field>
+          )}
           <Field label="Environment">
             <Select value={f.environment} onChange={e => set('environment', e.target.value as Website['environment'])}>
               <option value="PRODUCTION">Production</option><option value="TESTING">Testing</option><option value="DEVELOPMENT">Development</option>
@@ -191,7 +201,7 @@ export default function WebsitesPage() {
     if (status) p.set('current_status', status)
     if (env) p.set('environment', env)
     return get<Page<Website>>(`/endpoints/websites/?${p}`)
-  }, [q, status, env, page])
+  }, [q, status, env, page], 30000)
 
   const [editing, setEditing] = useState<Form | null>(null)
   const [bulk, setBulk] = useState(false)
@@ -199,6 +209,15 @@ export default function WebsitesPage() {
   const [allMatching, setAllMatching] = useState(false)
   const [delOpen, setDelOpen] = useState(false)
   const clearSel = () => { setSelected(new Set()); setAllMatching(false) }
+  const ownerList = useFetch(() => user?.has_full_access ? get<{ id: number; username: string }[]>('/auth/users/options/') : Promise.resolve([]), [user?.id])
+  async function assignOwner(owner: number | null) {
+    try {
+      const body = allMatching ? { all: true, owner } : { ids: [...selected], owner }
+      const qs = allMatching ? `?${new URLSearchParams({ ...(q ? { search: q } : {}), ...(status ? { current_status: status } : {}), ...(env ? { environment: env } : {}) })}` : ''
+      const r = await post<{ updated: number }>(`/endpoints/websites/set_owner/${qs}`, body)
+      setNotice(`Alert owner updated for ${r.updated} website(s).`); clearSel(); reload()
+    } catch (e) { setNotice(e instanceof Error ? e.message : 'Could not set owner') }
+  }
   const [statusSite, setStatusSite] = useState<Website | null>(null)
   const [historySite, setHistorySite] = useState<Website | null>(null)
   const [checking, setChecking] = useState<number | null>(null)
@@ -273,12 +292,19 @@ export default function WebsitesPage() {
             <button type="button" className="text-indigo-700 underline" onClick={() => setAllMatching(true)}>Select all {data.count} matching websites</button>
           )}
           <button type="button" className="text-slate-600 underline" onClick={clearSel}>Clear selection</button>
-          <Button variant="danger" className="ml-auto" onClick={() => setDelOpen(true)}><Trash2 size={15} /> Delete {selCount}</Button>
+          {user?.has_full_access && (
+            <select aria-label="Set alert owner" className="ml-auto rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm" value="" onChange={e => { if (e.target.value) void assignOwner(e.target.value === 'none' ? null : Number(e.target.value)) }}>
+              <option value="">Set alert owner…</option>
+              <option value="none">No owner</option>
+              {ownerList.data?.map(u => <option key={u.id} value={u.id}>{u.username}</option>)}
+            </select>
+          )}
+          <Button variant="danger" className={user?.has_full_access ? '' : 'ml-auto'} onClick={() => setDelOpen(true)}><Trash2 size={15} /> Delete {selCount}</Button>
         </div>
       )}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
         {loading && !data ? <Spinner /> : !data?.results.length ? <Empty>No websites found.</Empty> : (
-          <Table head={[user?.can_manage_websites ? <input key="all" type="checkbox" aria-label="Select all on this page" checked={allOnPage} onChange={togglePage} /> : '', '#', 'Application', 'Env', 'Status', 'HTTP / ms', 'SSL', 'Last checked', 'Monitor', '']}>
+          <Table head={[user?.can_manage_websites ? <input key="all" type="checkbox" aria-label="Select all on this page" checked={allOnPage} onChange={togglePage} /> : '', '#', 'Application', 'Env', 'Owner', 'Status', 'HTTP / ms', 'SSL', 'Last checked', 'Monitor', '']}>
             {data.results.map(w => (
               <tr key={w.id} className={selected.has(w.id) || allMatching ? 'bg-indigo-50' : 'hover:bg-slate-50'}>
                 <td className="px-3 py-2">
@@ -291,6 +317,7 @@ export default function WebsitesPage() {
                   <a className="text-xs text-indigo-600 hover:underline" href={w.website_url} target="_blank" rel="noreferrer noopener">{w.endpoint_url}</a>
                 </td>
                 <td className="px-3 py-2 text-xs">{w.environment_display}</td>
+                <td className="px-3 py-2 text-xs text-slate-600">{w.created_by_username || <span className="text-slate-400">—</span>}</td>
                 <td className="px-3 py-2">
                   <StatusBadge status={w.current_status} />
                   {w.last_error_message && <div className="mt-1 max-w-56 truncate text-xs text-red-600" title={w.last_error_message}>{w.last_error_message}</div>}

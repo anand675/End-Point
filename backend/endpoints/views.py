@@ -81,7 +81,8 @@ class WebsiteViewSet(viewsets.ModelViewSet):
         return visible_websites(self.request.user)
 
     def perform_create(self, serializer):
-        site = serializer.save(created_by=self.request.user)
+        owner = serializer.validated_data.get('created_by') or self.request.user
+        site = serializer.save(created_by=owner)
         log_activity(self.request, 'CREATE_WEBSITE', 'Website', site.id, f'Created {site.application_name}')
 
     def perform_update(self, serializer):
@@ -130,6 +131,29 @@ class WebsiteViewSet(viewsets.ModelViewSet):
             log_activity(request, 'BULK_ADD_WEBSITES', 'Website', '',
                          f'Bulk-added {result["created"]} websites' + (f' on server {server.name}' if server else ''))
         return Response(result)
+
+    @action(detail=False, methods=['post'])
+    def set_owner(self, request):
+        """Admins: choose who receives the down/up alerts and voice for the given websites.
+        Body: {"ids": [...] | "all": true, "owner": <user id or null>}."""
+        if not request.user.has_full_access:
+            return Response({'detail': 'Only an admin can assign an owner.'}, status=status.HTTP_403_FORBIDDEN)
+        from accounts.models import User
+        owner = None
+        if request.data.get('owner'):
+            owner = User.objects.filter(pk=request.data.get('owner'), is_active=True).first()
+            if not owner:
+                return Response({'detail': 'User not found.'}, status=status.HTTP_400_BAD_REQUEST)
+        if request.data.get('all') is True:
+            qs = self.filter_queryset(self.get_queryset())
+        else:
+            ids = request.data.get('ids')
+            if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids):
+                return Response({'detail': 'Provide a non-empty list of website ids.'}, status=status.HTTP_400_BAD_REQUEST)
+            qs = self.get_queryset().filter(pk__in=ids)
+        count = qs.update(created_by=owner)
+        log_activity(request, 'SET_WEBSITE_OWNER', 'Website', '', f'Set owner of {count} websites to {owner.username if owner else "nobody"}')
+        return Response({'updated': count})
 
     @action(detail=False, methods=['post'])
     def bulk_delete(self, request):

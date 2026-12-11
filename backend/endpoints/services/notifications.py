@@ -17,10 +17,15 @@ IGNORED_PREVIOUS = (Website.Status.UNDER_MAINTENANCE,)
 
 
 def alert_recipients(website: Website):
-    """Admins, plus the one user who added this application. Nobody else is alerted about it."""
+    """Admins, plus the user who owns (added) this application. Nobody else is alerted about it.
+
+    Older applications with no recorded owner fall back to the users granted that server, so
+    they are not left silent until an admin assigns an owner."""
     q = Q(role__in=(User.Role.SUPER_ADMIN, User.Role.ADMIN))
     if website.created_by_id:
         q |= Q(pk=website.created_by_id)
+    elif website.server_id:
+        q |= Q(allowed_servers=website.server_id) | Q(created_servers=website.server_id)
     return User.objects.filter(is_active=True).filter(q).distinct()
 
 

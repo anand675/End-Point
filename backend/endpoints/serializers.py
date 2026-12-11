@@ -115,7 +115,7 @@ class WebsiteSerializer(serializers.ModelSerializer):
     class Meta:
         model = Website
         fields = [
-            'id', 'serial_number', 'application_name', 'server', 'server_label', 'created_by_username', 'website_url', 'endpoint_url',
+            'id', 'serial_number', 'application_name', 'server', 'server_label', 'created_by', 'created_by_username', 'website_url', 'endpoint_url',
             'health_check_url', 'environment', 'environment_display', 'application_type',
             'server_name', 'server_ip', 'application_port', 'admin_url', 'admin_username',
             'admin_password', 'has_admin_password', 'pem_key', 'remove_pem_key', 'has_pem_key', 'pem_filename', 'current_status', 'status_display',
@@ -140,6 +140,7 @@ class WebsiteSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         user = getattr(request, 'user', None)
         if user is not None and user.is_authenticated and not user.has_full_access:
+            attrs.pop('created_by', None)  # only admins may hand an application to another owner
             chosen = attrs['server'] if 'server' in attrs else (self.instance.server if self.instance else None)
             if not chosen or not visible_servers(user).filter(pk=chosen.pk).exists():
                 raise serializers.ValidationError({'server': 'Choose one of the servers you have been given access to.'})

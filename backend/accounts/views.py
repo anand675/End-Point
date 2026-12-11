@@ -79,6 +79,13 @@ class UserViewSet(viewsets.ModelViewSet):
         user = serializer.save()
         log_activity(self.request, 'UPDATE_USER', 'User', user.id, f'Updated user {user.username} ({user.role})')
 
+    @action(detail=False, methods=['get'], permission_classes=[permissions.IsAuthenticated])
+    def options(self, request):
+        """id + username of active users, for the "alert owner" dropdown (admins only)."""
+        if not request.user.has_full_access:
+            return Response({'detail': 'Admins only.'}, status=status.HTTP_403_FORBIDDEN)
+        return Response(list(User.objects.filter(is_active=True).order_by('username').values('id', 'username', 'role')))
+
     @action(detail=True, methods=['post'])
     def reset_password(self, request, pk=None):
         """Super Admin sets a new password for any user. Body: {"new_password": "..."}."""

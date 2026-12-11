@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert, Wrench } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { get, post } from '../api'
 import { useAuth } from '../auth'
@@ -43,16 +43,8 @@ function Trend({ data }: { data: Dashboard['trend'] }) {
 export default function DashboardPage() {
   const { user } = useAuth()
   const { version } = useAlerts()
-  const { data, error, loading, reload } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'), [version])
-  // Keep the whole dashboard live: refresh every 30 s, and straight away when you come back to this tab.
-  useEffect(() => {
-    const t = setInterval(reload, 30000)
-    const onVisible = () => { if (document.visibilityState === 'visible') reload() }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible) }
-  }, [reload])
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
-  useEffect(() => { if (data) setUpdatedAt(new Date()) }, [data])
+  // the whole dashboard re-fetches by itself every 30 s (and when you return to the tab)
+  const { data, error, loading, reload, updatedAt } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'), [version], 30000)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 

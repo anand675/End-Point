@@ -46,6 +46,8 @@ export interface Website {
   application_type: string
   server: number | null
   server_label: string
+  created_by: number | null
+  created_by_username: string
   server_name: string
   server_ip: string | null
   application_port: number | null

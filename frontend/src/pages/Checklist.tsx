@@ -11,7 +11,7 @@ export default function ChecklistPage() {
   const { user } = useAuth()
   const [date, setDate] = useState(today())
   const { data, loading, error, reload } = useFetch(
-    () => get<{ date: string; rows: ChecklistRow[] }>(`/endpoints/checklist/sheet/?date=${date}`), [date])
+    () => get<{ date: string; rows: ChecklistRow[] }>(`/endpoints/checklist/sheet/?date=${date}`), [date], 30000)
   const [err, setErr] = useState('')
 
   async function record(row: ChecklistRow, status: Status, notes: string) {

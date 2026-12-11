@@ -18,7 +18,7 @@ export default function ChecksPage() {
     if (status) p.set('status', status)
     if (source) p.set('check_source', source)
     return get<Page<HistoryItem>>(`/endpoints/history/?${p}`)
-  }, [q, status, source, page])
+  }, [q, status, source, page], 30000)
 
   const reset = (fn: () => void) => { fn(); setPage(1) }
 

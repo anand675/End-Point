@@ -968,7 +968,52 @@ class WhoGetsAlertsTests(TestCase):
         self.assertEqual(r.data['created'], 1)
         self.assertEqual(Website.objects.get(application_name='bulkapp').created_by, self.dev1)
 
-    def test_site_without_a_creator_alerts_admins_only(self):
+    def test_site_without_an_owner_alerts_admins_and_users_granted_its_server(self):
         site = make_site('Legacy', 'https://legacy.example.com', server=self.shared, current_status='WORKING')
         self.flip(site, ok=False)
-        self.assertEqual(self.who(site), {self.admin.username, 'root'})
+        self.assertEqual(self.who(site), {self.admin.username, 'root', 'dev1', 'dev2'})
+        loose = make_site('NoServer', 'https://ns.example.com', current_status='WORKING')   # no owner, no server
+        self.flip(loose, ok=False)
+        self.assertEqual(self.who(loose), {self.admin.username, 'root'})
+
+
+class OwnerAssignmentTests(TestCase):
+    def setUp(self):
+        self.admin = make_user('ADMIN')
+        self.dev = User.objects.create_user(username='dev1', password='Passw0rd!xyz', role='DEVELOPER')
+        self.other = User.objects.create_user(username='dev2', password='Passw0rd!xyz', role='DEVELOPER')
+        self.srv = make_server('s'); grant(self.dev, self.srv); grant(self.other, self.srv)
+        self.legacy = make_site('Legacy', 'https://l.example.com', server=self.srv, current_status='WORKING')
+        self.c = APIClient()
+
+    def test_ownerless_site_falls_back_to_users_granted_the_server(self):
+        from endpoints.services.notifications import alert_recipients
+        names = set(alert_recipients(self.legacy).values_list('username', flat=True))
+        self.assertEqual(names, {self.admin.username, 'dev1', 'dev2'})
+
+    def test_admin_assigns_owner_then_only_owner_and_admins_are_alerted(self):
+        from endpoints.services.notifications import alert_recipients
+        self.c.force_authenticate(self.admin)
+        r = self.c.post('/api/endpoints/websites/set_owner/', {'ids': [self.legacy.id], 'owner': self.dev.id}, format='json')
+        self.assertEqual(r.data['updated'], 1)
+        names = set(alert_recipients(Website.objects.get(pk=self.legacy.pk)).values_list('username', flat=True))
+        self.assertEqual(names, {self.admin.username, 'dev1'})
+        r = self.c.patch(f'/api/endpoints/websites/{self.legacy.id}/', {'created_by': self.other.id}, format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Website.objects.get(pk=self.legacy.pk).created_by, self.other)
+
+    def test_non_admin_cannot_assign_or_change_owner(self):
+        self.dev.can_add_websites = True; self.dev.save()
+        self.c.force_authenticate(self.dev)
+        self.assertEqual(self.c.post('/api/endpoints/websites/set_owner/', {'ids': [self.legacy.id], 'owner': self.dev.id}, format='json').status_code, 403)
+        r = self.c.post('/api/endpoints/websites/', {'application_name': 'Mine', 'website_url': 'https://m.example.com',
+                                                      'server': self.srv.id, 'created_by': self.other.id}, format='json')
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(Website.objects.get(application_name='Mine').created_by, self.dev)   # forced to themselves
+        self.assertEqual(self.c.get('/api/auth/users/options/').status_code, 403)
+
+    def test_owner_options_for_admin(self):
+        self.c.force_authenticate(self.admin)
+        r = self.c.get('/api/auth/users/options/')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('dev1', [u['username'] for u in r.data])
