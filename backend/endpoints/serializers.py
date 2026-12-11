@@ -4,6 +4,7 @@ from .access import visible_servers
 from .services.ppk import normalize_private_key
 from .models import (
     DailyChecklistRecord,
+    Notification,
     Server,
     MonitoringHistory,
     MonitoringSettings,
@@ -250,3 +251,10 @@ class MonitoringSettingsSerializer(serializers.ModelSerializer):
         if not 1 <= v <= 120:
             raise serializers.ValidationError('Must be between 1 and 120 seconds.')
         return v
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Notification
+        fields = ['id', 'website', 'kind', 'title', 'message', 'is_read', 'created_at']
+        read_only_fields = fields

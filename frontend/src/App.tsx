@@ -39,7 +39,7 @@ export default function App() {
             <Route path="checklist" element={<ChecklistPage />} />
             <Route path="reports" element={<ReportsPage />} />
             <Route path="vault" element={<Guard allow={u => u.has_credential_access}><VaultPage /></Guard>} />
-            <Route path="activity" element={<ActivityPage />} />
+            <Route path="activity" element={<Guard allow={u => u.can_manage_users}><ActivityPage /></Guard>} />
             <Route path="users" element={<Guard allow={u => u.can_manage_users}><UsersPage /></Guard>} />
             <Route path="settings" element={<SettingsPage />} />
           </Route>

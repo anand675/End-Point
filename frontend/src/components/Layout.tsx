@@ -2,6 +2,7 @@ import { Activity, BarChart3, ClipboardCheck, FileText, Globe, KeyRound, LogOut,
 import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth'
+import NotificationBell from './NotificationBell'
 
 export default function Layout() {
   const { user, logout } = useAuth()
@@ -15,7 +16,7 @@ export default function Layout() {
     { to: '/checklist', label: 'Daily Checklist', icon: ClipboardCheck, show: true },
     { to: '/reports', label: 'Reports & Import', icon: FileText, show: true },
     { to: '/vault', label: 'Credentials Vault', icon: KeyRound, show: user.has_credential_access },
-    { to: '/activity', label: 'Activity Log', icon: ScrollText, show: true },
+    { to: '/activity', label: 'Activity Log', icon: ScrollText, show: user.can_manage_users },
     { to: '/users', label: 'Users', icon: Users, show: user.can_manage_users },
     { to: '/settings', label: 'Monitoring Settings', icon: Settings, show: true },
   ].filter(i => i.show)
@@ -25,10 +26,11 @@ export default function Layout() {
       <aside className={`${open ? 'block' : 'hidden'} fixed inset-y-0 left-0 z-40 w-64 shrink-0 bg-slate-900 text-slate-200 lg:sticky lg:top-0 lg:block lg:h-screen`}>
         <div className="flex items-center gap-2 px-5 py-5 text-white">
           <Activity className="text-indigo-400" />
-          <div>
+          <div className="flex-1">
             <div className="text-sm font-semibold leading-tight">Bizentrix</div>
             <div className="text-xs text-slate-400">Endpoint Manager</div>
           </div>
+          <NotificationBell />
         </div>
         <nav className="space-y-1 px-3">
           {items.map(({ to, label, icon: Icon, end }) => (

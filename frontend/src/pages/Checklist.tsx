@@ -43,8 +43,7 @@ export default function ChecklistPage() {
                     <Select aria-label={`Set status for ${r.application_name}`} value="" onChange={e => {
                       const s = e.target.value as Status
                       if (!s) return
-                      const notes = prompt(`Notes for ${r.application_name} (optional):`, '') ?? ''
-                      record(r, s, notes)
+                      record(r, s, '') // note is filled in automatically from the status
                     }}>
                       <option value="">Record…</option>
                       {STATUSES.map(s => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}

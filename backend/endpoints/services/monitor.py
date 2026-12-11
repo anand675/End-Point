@@ -1,4 +1,5 @@
 import datetime
+import logging
 import socket
 import ssl
 import time
@@ -7,12 +8,15 @@ from urllib.parse import urlparse
 import requests
 from django.utils import timezone
 
+from .notifications import notify_status_change
 from endpoints.models import (
     DailyChecklistRecord,
     MonitoringHistory,
     MonitoringSettings,
     Website,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _fetch_ssl_expiry(url: str, timeout: int = 4):
@@ -77,49 +81,42 @@ def check_website_endpoint(
     target_url = (website.health_check_url or '').strip() or website.endpoint_url
 
     now = timezone.now()
-    http_code = None
-    response_time_ms = None
-    is_available = False
-    error_message = ''
-    notes = ''
-    new_status = Website.Status.NOT_WORKING
+    previous_status = website.current_status
 
-    start = time.monotonic()
-    try:
-        resp = requests.get(
-            target_url,
-            timeout=timeout,
-            allow_redirects=True,
-            headers={'User-Agent': 'Bizentrix-Endpoint-Manager/1.0'},
-        )
-        response_time_ms = int((time.monotonic() - start) * 1000)
-        http_code = resp.status_code
-        healthy, msg = _evaluate_response_health(resp)
-        if healthy:
-            is_available = True
-            new_status = Website.Status.WORKING
-            notes = msg
-        else:
-            is_available = False
-            new_status = Website.Status.NOT_WORKING
-            error_message = msg
-            notes = msg
-    except requests.exceptions.Timeout:
-        response_time_ms = int((time.monotonic() - start) * 1000)
-        error_message = f'Server connection timeout after {timeout}s.'
-        notes = error_message
-    except requests.exceptions.SSLError as exc:
-        response_time_ms = int((time.monotonic() - start) * 1000)
-        error_message = f'SSL error: {exc}'
-        notes = 'SSL certificate or TLS handshake error.'
-    except requests.exceptions.ConnectionError as exc:
-        response_time_ms = int((time.monotonic() - start) * 1000)
-        error_message = f'Connection failed: {exc}'
-        notes = 'Server connection failed.'
-    except requests.exceptions.RequestException as exc:
-        response_time_ms = int((time.monotonic() - start) * 1000)
-        error_message = str(exc)
-        notes = f'Request error: {exc}'
+    def attempt():
+        """One HTTP check. Returns (http_code, ms, is_available, error_message, notes, status)."""
+        started = time.monotonic()
+        try:
+            resp = requests.get(
+                target_url,
+                timeout=timeout,
+                allow_redirects=True,
+                headers={'User-Agent': 'Bizentrix-Endpoint-Manager/1.0'},
+            )
+            ms = int((time.monotonic() - started) * 1000)
+            healthy, msg = _evaluate_response_health(resp)
+            if healthy:
+                return resp.status_code, ms, True, '', msg, Website.Status.WORKING
+            return resp.status_code, ms, False, msg, msg, Website.Status.NOT_WORKING
+        except requests.exceptions.Timeout:
+            ms = int((time.monotonic() - started) * 1000)
+            err = f'Server connection timeout after {timeout}s.'
+            return None, ms, False, err, err, Website.Status.NOT_WORKING
+        except requests.exceptions.SSLError as exc:
+            ms = int((time.monotonic() - started) * 1000)
+            return None, ms, False, f'SSL error: {exc}', 'SSL certificate or TLS handshake error.', Website.Status.NOT_WORKING
+        except requests.exceptions.ConnectionError as exc:
+            ms = int((time.monotonic() - started) * 1000)
+            return None, ms, False, f'Connection failed: {exc}', 'Server connection failed.', Website.Status.NOT_WORKING
+        except requests.exceptions.RequestException as exc:
+            ms = int((time.monotonic() - started) * 1000)
+            return None, ms, False, str(exc), f'Request error: {exc}', Website.Status.NOT_WORKING
+
+    http_code, response_time_ms, is_available, error_message, notes, new_status = attempt()
+    if not is_available and source == MonitoringHistory.Source.AUTO:
+        # One quick retry so a single dropped packet does not raise a false alarm.
+        time.sleep(2)
+        http_code, response_time_ms, is_available, error_message, notes, new_status = attempt()
 
     ssl_expiry = _fetch_ssl_expiry(website.endpoint_url) or _fetch_ssl_expiry(website.website_url)
 
@@ -162,5 +159,10 @@ def check_website_endpoint(
             'checked_by': checked_by,
         },
     )
+
+    try:
+        notify_status_change(website, previous_status, new_status, error_message)
+    except Exception:  # an alert problem must never break monitoring
+        logger.exception('Could not send alert for website %s', website.pk)
 
     return history

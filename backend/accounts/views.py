@@ -1,5 +1,7 @@
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import viewsets, status, permissions
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
@@ -77,6 +79,20 @@ class UserViewSet(viewsets.ModelViewSet):
         user = serializer.save()
         log_activity(self.request, 'UPDATE_USER', 'User', user.id, f'Updated user {user.username} ({user.role})')
 
+    @action(detail=True, methods=['post'])
+    def reset_password(self, request, pk=None):
+        """Super Admin sets a new password for any user. Body: {"new_password": "..."}."""
+        target = self.get_object()
+        new_password = request.data.get('new_password', '')
+        try:
+            validate_password(new_password, user=target)
+        except DjangoValidationError as exc:
+            return Response({'detail': ' '.join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+        target.set_password(new_password)
+        target.save()
+        log_activity(request, 'RESET_PASSWORD', 'User', target.id, f'Reset password for {target.username}')
+        return Response({'detail': f'Password reset for {target.username}.'})
+
     def perform_destroy(self, instance):
         username = instance.username
         uid = instance.id
@@ -87,11 +103,6 @@ class UserViewSet(viewsets.ModelViewSet):
 class ActivityLogViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = ActivityLog.objects.select_related('user').all()
     serializer_class = ActivityLogSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsSuperAdmin]  # only the Super Admin may read the audit trail
     search_fields = ['action', 'resource_type', 'details', 'user__username']
     filterset_fields = ['action', 'resource_type', 'user']
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        return qs if user.has_full_access else qs.filter(user=user)

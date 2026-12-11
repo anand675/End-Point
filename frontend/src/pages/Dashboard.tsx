@@ -119,16 +119,23 @@ export default function DashboardPage() {
         </Card>
         <Card title="Recent checks" className="lg:col-span-2" actions={<Link className="text-xs text-indigo-600" to="/checks">View all checks</Link>}>
           {data.recent_activity.length === 0 ? <Empty>No checks recorded yet.</Empty> : (
-            <ul className="divide-y divide-slate-100">
-              {data.recent_activity.map(h => (
-                <li key={h.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                  <span className="font-medium">{h.application_name}</span>
-                  <StatusBadge status={h.status} />
-                  <span className="text-xs text-slate-500">{h.source_display} · {h.checked_by_username}</span>
-                  <span className="text-xs text-slate-400">{fmtDate(h.checked_at)}</span>
-                </li>
-              ))}
-            </ul>
+            <div className="text-sm">
+              <div className="hidden grid-cols-[minmax(0,1fr)_9rem_11rem_10rem] gap-4 border-b border-slate-100 px-1 pb-2 text-xs font-semibold uppercase tracking-wide text-slate-500 sm:grid">
+                <span>Application</span><span>Status</span><span>Checked by</span><span className="text-right">When</span>
+              </div>
+              <ul className="divide-y divide-slate-100">
+                {data.recent_activity.map(h => (
+                  <li key={h.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-1 py-2.5 sm:grid-cols-[minmax(0,1fr)_9rem_11rem_10rem]">
+                    <span className="truncate font-medium text-slate-800" title={h.application_name}>{h.application_name}</span>
+                    <span className="justify-self-end sm:justify-self-start"><StatusBadge status={h.status} /></span>
+                    <span className="truncate text-xs text-slate-500">
+                      {h.checked_by_username === 'Auto Monitor' ? 'Automatic monitor' : `${h.source_display} · ${h.checked_by_username}`}
+                    </span>
+                    <span className="whitespace-nowrap text-xs text-slate-400 sm:text-right">{fmtDate(h.checked_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </Card>
       </div>

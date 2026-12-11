@@ -747,3 +747,120 @@ class AccessControlTests(TestCase):
         self.dev.refresh_from_db()
         self.assertTrue(self.dev.can_add_websites)
         self.assertEqual(set(self.dev.allowed_servers.values_list('name', flat=True)), {'dev-server', 'prod-server'})
+
+
+class AutoNotesTests(TestCase):
+    def test_notes_are_filled_from_status_when_not_typed(self):
+        admin = make_user('ADMIN')
+        site = make_site()
+        c = APIClient(); c.force_authenticate(admin)
+        r = c.post('/api/endpoints/checklist/record/', {'website': site.id, 'status': 'WORKING'})
+        self.assertEqual(r.data['notes'], 'Website working normally.')
+        r = c.post('/api/endpoints/checklist/record/', {'website': site.id, 'status': 'UNDER_MAINTENANCE'})
+        self.assertEqual(r.data['notes'], 'Under maintenance.')
+        r = c.post('/api/endpoints/checklist/record/', {'website': site.id, 'status': 'NOT_WORKING', 'notes': 'DB down'})
+        self.assertEqual(r.data['notes'], 'DB down')            # typed note still wins
+        r = c.post(f'/api/endpoints/websites/{site.id}/update_status/', {'status': 'NOT_WORKING'})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(site.history.first().notes, 'Website not working.')
+        site.refresh_from_db()
+        self.assertEqual(site.notes, '')                         # default text is not stored as the site's own note
+
+
+@override_settings(MONITOR_WORKERS=1)
+class AlertTests(TestCase):
+    def setUp(self):
+        self.admin = make_user('ADMIN', email='admin@example.com')
+        self.srv = make_server('dev-server')
+        self.dev = User.objects.create_user(username='dev1', password='Passw0rd!xyz', role='DEVELOPER', email='dev@example.com')
+        self.other = User.objects.create_user(username='dev2', password='Passw0rd!xyz', role='DEVELOPER')
+        grant(self.dev, self.srv)
+        self.site = make_site('Shop', 'https://shop.example.com', server=self.srv, current_status=Website.Status.WORKING)
+
+    def _check(self, ok, source='AUTO'):
+        from endpoints.services import monitor
+        with mock.patch('endpoints.services.monitor._fetch_ssl_expiry', return_value=None), \
+             mock.patch('endpoints.services.monitor.time.sleep'), \
+             mock.patch('endpoints.services.notifications.threading.Thread') as th, \
+             mock.patch('endpoints.services.monitor.requests.get') as get:
+            if ok:
+                get.return_value = FakeResp(200)
+            else:
+                get.side_effect = requests.exceptions.ConnectionError('refused')
+            monitor.check_website_endpoint(self.site, source=source)
+        return th
+
+    def test_down_creates_alerts_for_admins_and_granted_users_only_once(self):
+        from endpoints.models import Notification
+        th = self._check(ok=False)
+        who = set(Notification.objects.filter(kind='DOWN').values_list('user__username', flat=True))
+        self.assertEqual(who, {self.admin.username, 'dev1'})       # not dev2: no access to that server
+        self.assertIn('DOWN', Notification.objects.first().title)
+        th.assert_called_once()                                     # e-mail/webhook dispatched
+        self._check(ok=False)                                       # still down: no repeat alert
+        self.assertEqual(Notification.objects.filter(kind='DOWN').count(), 2)
+
+    def test_recovery_alert_and_no_alert_when_nothing_changes(self):
+        from endpoints.models import Notification
+        self._check(ok=True)
+        self.assertEqual(Notification.objects.count(), 0)           # working -> working
+        self._check(ok=False)
+        self._check(ok=True)
+        self.assertEqual(Notification.objects.filter(kind='RECOVERED').count(), 2)
+
+    def test_automatic_check_retries_once_before_declaring_down(self):
+        from endpoints.services import monitor
+        calls = {'n': 0}
+        def flaky(*a, **k):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                raise requests.exceptions.ConnectionError('blip')
+            return FakeResp(200)
+        with mock.patch('endpoints.services.monitor._fetch_ssl_expiry', return_value=None), \
+             mock.patch('endpoints.services.monitor.time.sleep'), \
+             mock.patch('endpoints.services.monitor.requests.get', side_effect=flaky):
+            h = monitor.check_website_endpoint(self.site, source='AUTO')
+        self.assertEqual(h.status, 'WORKING')
+        self.assertEqual(calls['n'], 2)
+
+    def test_maintenance_never_alerts(self):
+        from endpoints.models import Notification
+        self.site.current_status = Website.Status.UNDER_MAINTENANCE; self.site.save()
+        self._check(ok=False)
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_notifications_api_is_per_user_and_mark_read(self):
+        self._check(ok=False)
+        c = APIClient(); c.force_authenticate(self.dev)
+        r = c.get('/api/endpoints/notifications/')
+        self.assertEqual(r.data['unread'], 1)
+        self.assertEqual(r.data['results'][0]['kind'], 'DOWN')
+        c.force_authenticate(self.other)
+        self.assertEqual(c.get('/api/endpoints/notifications/').data['unread'], 0)
+        c.force_authenticate(self.dev)
+        self.assertEqual(c.post('/api/endpoints/notifications/mark_read/', {'all': True}, format='json').data['marked'], 1)
+        self.assertEqual(c.get('/api/endpoints/notifications/').data['unread'], 0)
+
+
+class SuperAdminOnlyTests(TestCase):
+    def setUp(self):
+        self.sa = User.objects.create_user(username='root', password='Passw0rd!xyz', role='SUPER_ADMIN')
+        self.admin = make_user('ADMIN')
+        self.target = User.objects.create_user(username='bob', password='Old-Passw0rd!1', role='VIEWER')
+        self.c = APIClient()
+
+    def test_activity_log_is_super_admin_only(self):
+        self.c.force_authenticate(self.admin)
+        self.assertEqual(self.c.get('/api/auth/activity-logs/').status_code, 403)
+        self.c.force_authenticate(self.sa)
+        self.assertEqual(self.c.get('/api/auth/activity-logs/').status_code, 200)
+
+    def test_only_super_admin_can_reset_a_password(self):
+        url = f'/api/auth/users/{self.target.id}/reset_password/'
+        self.c.force_authenticate(self.admin)
+        self.assertEqual(self.c.post(url, {'new_password': 'Brand-New-Pass-77'}).status_code, 403)
+        self.c.force_authenticate(self.sa)
+        self.assertEqual(self.c.post(url, {'new_password': '123'}).status_code, 400)   # too weak
+        self.assertEqual(self.c.post(url, {'new_password': 'Brand-New-Pass-77'}).status_code, 200)
+        self.target.refresh_from_db()
+        self.assertTrue(self.target.check_password('Brand-New-Pass-77'))

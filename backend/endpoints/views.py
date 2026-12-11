@@ -20,6 +20,7 @@ from .models import (
     DailyChecklistRecord,
     MonitoringHistory,
     MonitoringSettings,
+    Notification,
     Server,
     Website,
 )
@@ -27,6 +28,7 @@ from .serializers import (
     DailyChecklistRecordSerializer,
     MonitoringHistorySerializer,
     MonitoringSettingsSerializer,
+    NotificationSerializer,
     ServerSerializer,
     StatusUpdateSerializer,
     WebsiteSerializer,
@@ -37,6 +39,24 @@ from .services.monitor import check_website_endpoint
 from .services.ppk import normalize_private_key
 from .services.ssh import test_ssh_connection
 from .services.reports import generate_excel_report, generate_pdf_report
+
+DEFAULT_NOTES = {
+    Website.Status.WORKING: 'Website working normally.',
+    Website.Status.NOT_WORKING: 'Website not working.',
+    Website.Status.UNDER_MAINTENANCE: 'Under maintenance.',
+    Website.Status.PENDING_VERIFICATION: 'Pending verification.',
+}
+
+
+def note_for(site, status, notes=''):
+    """Notes are optional: when none is typed, fill one in from the chosen status."""
+    notes = (notes or '').strip()
+    if notes:
+        return notes
+    if status == Website.Status.NOT_WORKING and site.last_error_message:
+        return f'Website not working: {site.last_error_message}'[:500]
+    return DEFAULT_NOTES.get(status, '')
+
 
 REPORT_TYPES = ('daily', 'weekly', 'monthly', 'working', 'failed', 'maintenance', 'history')
 
@@ -144,12 +164,13 @@ class WebsiteViewSet(viewsets.ModelViewSet):
         site = self.get_object()
         ser = StatusUpdateSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        new_status, notes = ser.validated_data['status'], ser.validated_data['notes']
+        new_status, typed_notes = ser.validated_data['status'], ser.validated_data['notes']
+        notes = note_for(site, new_status, typed_notes)
         now = timezone.now()
 
         site.current_status = new_status
-        if notes:
-            site.notes = notes
+        if typed_notes.strip():
+            site.notes = typed_notes.strip()
         site.save()
         MonitoringHistory.objects.create(
             website=site, checked_at=now, status=new_status,
@@ -323,7 +344,7 @@ class DailyChecklistViewSet(viewsets.ReadOnlyModelViewSet):
             website=site, check_date=day,
             defaults={
                 'status': ser.validated_data['status'],
-                'notes': ser.validated_data['notes'],
+                'notes': note_for(site, ser.validated_data['status'], ser.validated_data['notes']),
                 'checked_by': request.user,
             },
         )
@@ -458,3 +479,32 @@ def import_excel_view(request):
         log_activity(request, 'IMPORT_EXCEL', 'Website', '',
                      f'Imported {result["imported_apps_count"]} apps, {result["imported_records_count"]} records')
     return Response(result)
+
+
+class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
+    """The signed-in user's own alerts (website down / recovered)."""
+
+    serializer_class = NotificationSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    pagination_class = None
+
+    def get_queryset(self):
+        return Notification.objects.filter(user=self.request.user)
+
+    def list(self, request, *args, **kwargs):
+        qs = self.get_queryset()
+        return Response({
+            'unread': qs.filter(is_read=False).count(),
+            'results': NotificationSerializer(qs[:30], many=True).data,
+        })
+
+    @action(detail=False, methods=['post'])
+    def mark_read(self, request):
+        """Body: {"ids": [1,2]} or {"all": true}."""
+        qs = self.get_queryset().filter(is_read=False)
+        if request.data.get('all') is not True:
+            ids = request.data.get('ids')
+            if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+                return Response({'detail': 'Provide ids or all=true.'}, status=status.HTTP_400_BAD_REQUEST)
+            qs = qs.filter(pk__in=ids)
+        return Response({'marked': qs.update(is_read=True)})

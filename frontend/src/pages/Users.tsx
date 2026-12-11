@@ -1,4 +1,4 @@
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { del, get, patch, post } from '../api'
 import { useAuth } from '../auth'
@@ -87,6 +87,13 @@ export default function UsersPage() {
     try { await del(`/auth/users/${u.id}/`); reload() } catch (e) { setErr(e instanceof Error ? e.message : 'Failed') }
   }
 
+  async function resetPassword(u: User) {
+    const pw = prompt(`New password for "${u.username}" (min 8 characters).\nThey will use it at their next sign-in:`)
+    if (!pw) return
+    try { await post(`/auth/users/${u.id}/reset_password/`, { new_password: pw }); setErr(''); alert(`Password reset for ${u.username}.`) }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Reset failed') }
+  }
+
   return (
     <>
       <PageHeader title="Users" subtitle="Manage accounts, and choose which servers each person can see and what they may add"
@@ -107,6 +114,7 @@ export default function UsersPage() {
                 <td className="px-3 py-2">{u.has_credential_access ? 'Yes' : 'No'}</td>
                 <td className="px-3 py-2">{u.is_active ? 'Yes' : <span className="text-red-600">No</span>}</td>
                 <td className="px-3 py-2"><div className="flex justify-end gap-1">
+                  <Button variant="ghost" title="Reset password" onClick={() => resetPassword(u)}><KeyRound size={15} /></Button>
                   <Button variant="ghost" title="Edit" onClick={() => setEditing(u)}><Pencil size={15} /></Button>
                   {u.id !== me?.id && <Button variant="ghost" title="Delete" onClick={() => remove(u)}><Trash2 size={15} className="text-red-600" /></Button>}
                 </div></td>

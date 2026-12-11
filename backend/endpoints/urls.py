@@ -5,6 +5,7 @@ from .views import (
     DailyChecklistViewSet,
     ServerViewSet,
     MonitoringHistoryViewSet,
+    NotificationViewSet,
     WebsiteViewSet,
     dashboard_view,
     import_excel_view,
@@ -17,6 +18,7 @@ router.register('websites', WebsiteViewSet, basename='website')
 router.register('servers', ServerViewSet, basename='server')
 router.register('checklist', DailyChecklistViewSet, basename='checklist')
 router.register('history', MonitoringHistoryViewSet, basename='history')
+router.register('notifications', NotificationViewSet, basename='notification')
 
 urlpatterns = [
     path('dashboard/', dashboard_view, name='dashboard'),

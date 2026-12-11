@@ -70,6 +70,15 @@ Override either with `DEPLOY_DATA_FILE` in `.env`.
 
 The file contains user password hashes and encrypted secrets, so keep it private.
 
+## Down alerts
+When automatic monitoring sees a website go from working to **not working** (after one quick retry to avoid false alarms) it alerts, once, and again when it recovers:
+- **In the app:** a bell in the sidebar with an unread count (refreshes every 15 s; optional desktop pop-ups). Admins get every alert; other users only for websites on servers they were given.
+- **E-mail:** set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` (and `PUBLIC_URL`) in `.env`. Users need an e-mail address on their account.
+- **Slack / Teams:** set `ALERT_WEBHOOK_URL` to an incoming-webhook URL.
+- Sites marked *Under maintenance* never alert.
+
+The Activity Log and password resets are **Super Admin only**.
+
 ## Who can see and add what
 - **Admins** (Super Admin, Admin) see and manage everything.
 - **Everyone else** sees only the servers an admin ticks for them (Users -> edit), and only the websites running on those servers. A developer given just the dev server never sees production.
