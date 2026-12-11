@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert, Wrench } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Clock, ShieldAlert, Wrench } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { get, post } from '../api'
@@ -77,7 +77,6 @@ export default function DashboardPage() {
       <PageHeader
         title="Dashboard" subtitle="Live overview of all monitored endpoints"
         actions={<>
-          <Button onClick={reload}><RefreshCw size={15} /> Refresh</Button>
           {user?.can_update_status && <Button variant="primary" disabled={busy} onClick={checkAll}>{busy ? 'Checking…' : 'Check all now'}</Button>}
         </>}
       />
