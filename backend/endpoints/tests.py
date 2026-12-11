@@ -4,13 +4,14 @@ from io import BytesIO
 from unittest import mock
 
 import openpyxl
+import requests
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from endpoints.models import DailyChecklistRecord, MonitoringHistory, Server, Website
+from endpoints.models import DailyChecklistRecord, MonitoringHistory, MonitoringSettings, Server, Website
 from endpoints.services.monitor import check_website_endpoint
 from endpoints.tasks import run_scheduled_monitoring
 
@@ -37,6 +38,7 @@ class FakeResp:
 
 
 @override_settings(DEBUG=True)
+@override_settings(MONITOR_WORKERS=1)
 class MonitorTests(TestCase):
     def test_serial_numbers_increment(self):
         a, b = make_site('A', 'https://a.com'), make_site('B', 'https://b.com')
@@ -69,7 +71,7 @@ class MonitorTests(TestCase):
         site.refresh_from_db()
         self.assertEqual(site.current_status, Website.Status.UNDER_MAINTENANCE)
 
-    @mock.patch('endpoints.tasks.check_website_endpoint')
+    @mock.patch('endpoints.services.scheduler.check_website_endpoint')
     def test_scheduler_respects_interval(self, check):
         due = make_site('Due', 'https://due.com', check_interval_minutes=5)
         fresh = make_site('Fresh', 'https://fresh.com', check_interval_minutes=5,
@@ -593,3 +595,24 @@ class DeploySeedTests(TestCase):
         from django.core.management import call_command
         call_command('create_admin', stdout=io.StringIO())
         self.assertEqual(User.objects.count(), 0)
+
+
+@override_settings(MONITOR_WORKERS=1)
+class SchedulerTests(TestCase):
+    @mock.patch('endpoints.services.monitor._fetch_ssl_expiry', return_value=None)
+    @mock.patch('endpoints.services.monitor.requests.get')
+    def test_run_due_checks_marks_down_site_and_skips_recent(self, get, _ssl):
+        from endpoints.services.scheduler import run_due_checks
+        get.side_effect = requests.exceptions.ConnectionError('refused')
+        site = make_site('Down', 'https://down.example.com')
+        self.assertEqual(run_due_checks(max_workers=2), 1)
+        site.refresh_from_db()
+        self.assertEqual(site.current_status, Website.Status.NOT_WORKING)
+        self.assertEqual(site.history.filter(check_source='AUTO').count(), 1)
+        self.assertEqual(run_due_checks(max_workers=2), 0)   # interval not elapsed yet
+
+    def test_disabled_monitoring_checks_nothing(self):
+        from endpoints.services.scheduler import run_due_checks
+        make_site('A', 'https://a.example.com')
+        cfg = MonitoringSettings.get_solo(); cfg.auto_monitoring_enabled = False; cfg.save()
+        self.assertEqual(run_due_checks(), 0)
