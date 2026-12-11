@@ -19,7 +19,7 @@ Monitor the health of internal web applications, keep a daily checklist, store c
 # backend
 cd backend
 python -m venv .venv ; .venv\Scripts\pip install -r requirements.txt
-copy .env.example .env
+# create backend\.env (see "Environment variables" below)
 .venv\Scripts\python manage.py migrate
 .venv\Scripts\python manage.py seed_demo --password "choose-a-password"
 .venv\Scripts\python manage.py runserver 8000
@@ -34,6 +34,19 @@ If port 8000 is taken, run the backend elsewhere and put `VITE_API_PROXY=http://
 
 With `CELERY_TASK_ALWAYS_EAGER=True` (default in dev) no Redis is needed, but scheduled monitoring only runs with a real worker:
 `celery -A config worker --beat -l info`.
+
+## Environment variables
+`backend/.env` is git-ignored because it holds secrets, so create it on every new machine:
+
+| Variable | Purpose |
+|---|---|
+| `DJANGO_SECRET_KEY` | Django signing key (long random string) |
+| `DJANGO_DEBUG` | `True` for development, `False` in production |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames |
+| `USE_POSTGRES`, `POSTGRES_DB/USER/PASSWORD/HOST/PORT` | Database (SQLite when `USE_POSTGRES=False`) |
+| `VAULT_ENCRYPTION_KEY` | Encrypts stored passwords/keys. Generate: `python -c "import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`. **Back it up.** |
+| `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CELERY_TASK_ALWAYS_EAGER` | Background monitoring |
+| `CORS_ALLOWED_ORIGINS` | Allowed frontend origins |
 
 ## Production
 See `deploy/` (nginx site, systemd units, `deploy.sh`). Required: `DJANGO_DEBUG=False`, a strong `DJANGO_SECRET_KEY`, `USE_POSTGRES=True`, `VAULT_ENCRYPTION_KEY` (**back it up** – lost key = unreadable vault), HTTPS.
