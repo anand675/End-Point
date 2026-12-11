@@ -1,4 +1,5 @@
 import datetime
+import io
 from io import BytesIO
 from unittest import mock
 
@@ -516,3 +517,79 @@ class PpkTests(TestCase):
                                                 'auth_type': 'PEM', 'pem_key': ppk, 'pem_filename': 'k.ppk'}, format='json')
         self.assertEqual(r.status_code, 201, r.data)
         self.assertIn('BEGIN RSA PRIVATE KEY', Server.objects.get().get_pem_key())
+
+
+@override_settings(DEBUG=True)
+class DeploySeedTests(TestCase):
+    def _export(self, tmp, **kw):
+        from django.core.management import call_command
+        out = tmp + '/data.json'
+        call_command('export_local_data', output=out, stdout=io.StringIO(), **kw)
+        return out
+
+    def test_export_import_roundtrip_keeps_secrets_readable(self):
+        import tempfile
+        from django.core.management import call_command
+        from vault.models import WebsiteCredential
+        admin = make_user('ADMIN', can_access_credentials=True)
+        srv = Server.objects.create(name='Box', host='10.1.1.1', username='root')
+        srv.set_password('pw-123')
+        srv.save()
+        site = make_site('Shop', 'https://shop.example.com', server=srv)
+        check = site.history.create(status='WORKING', is_available=True)
+        cred = WebsiteCredential(application_name='Shop', username='u')
+        cred.set_password('vault-pw')
+        cred.save()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._export(tmp)
+            raw = open(path, encoding='ascii').read()
+            self.assertNotIn('pw-123', raw)       # still encrypted in the file
+            self.assertNotIn('vault-pw', raw)
+            # simulate a brand-new server database
+            WebsiteCredential.objects.all().delete()
+            Website.objects.all().delete()
+            Server.objects.all().delete()
+            User.objects.all().delete()
+            out = io.StringIO()
+            call_command('import_initial_data', file=path, stdout=out)
+        self.assertEqual(User.objects.get().username, admin.username)
+        self.assertTrue(User.objects.get().check_password('Passw0rd!xyz'))
+        site2 = Website.objects.get()
+        self.assertEqual(site2.server.get_password(), 'pw-123')
+        self.assertEqual(site2.history.count(), 1)
+        self.assertEqual(WebsiteCredential.objects.get().get_password(), 'vault-pw')
+
+    def test_import_skips_when_database_has_data(self):
+        import tempfile
+        from django.core.management import call_command
+        make_site('Existing', 'https://e.com')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._export(tmp)
+            Website.objects.get().delete()
+            make_site('Different', 'https://d.com')
+            out = io.StringIO()
+            call_command('import_initial_data', file=path, stdout=out)
+        self.assertIn('skipping', out.getvalue().lower())
+        self.assertEqual([w.application_name for w in Website.objects.all()], ['Different'])
+
+    def test_missing_file_is_a_noop(self):
+        from django.core.management import call_command
+        out = io.StringIO()
+        call_command('import_initial_data', file='/nonexistent/x.json', stdout=out)
+        self.assertIn('skipping', out.getvalue().lower())
+
+    @mock.patch.dict('os.environ', {'INITIAL_ADMIN_USERNAME': 'boss', 'INITIAL_ADMIN_PASSWORD': 'Str0ng-Pass-123'})
+    def test_create_admin_only_when_no_users(self):
+        from django.core.management import call_command
+        call_command('create_admin', stdout=io.StringIO())
+        boss = User.objects.get(username='boss')
+        self.assertEqual(boss.role, 'SUPER_ADMIN')
+        self.assertTrue(boss.check_password('Str0ng-Pass-123'))
+        call_command('create_admin', stdout=io.StringIO())   # re-run: no duplicate / no change
+        self.assertEqual(User.objects.count(), 1)
+
+    @mock.patch.dict('os.environ', {'INITIAL_ADMIN_PASSWORD': ''})
+    def test_create_admin_without_password_creates_nothing(self):
+        from django.core.management import call_command
+        call_command('create_admin', stdout=io.StringIO())
+        self.assertEqual(User.objects.count(), 0)

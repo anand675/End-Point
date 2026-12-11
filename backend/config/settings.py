@@ -10,6 +10,11 @@ SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'dev-insecure-secret-key-replac
 DEBUG = os.environ.get('DJANGO_DEBUG', 'True').lower() in ('1', 'true', 'yes')
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
 
+# Needed when served over HTTPS behind nginx (admin login / CSRF) - e.g. https://endpoint.example.com
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get('CSRF_TRUSTED_ORIGINS', '').split(',') if o.strip()]
+# Trust nginx's X-Forwarded-Proto so Django knows the original request was HTTPS.
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -142,6 +147,13 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': 60.0,
     },
 }
+
+# Data file for deploy.sh (users, servers, websites). Kept OUTSIDE the repository on purpose:
+# <project>/../endpoint-manager-data/initial_data.json. Override with DEPLOY_DATA_FILE.
+DEPLOY_DATA_FILE = os.environ.get(
+    'DEPLOY_DATA_FILE',
+    str(BASE_DIR.parent.parent / 'endpoint-manager-data' / 'initial_data.json'),
+)
 
 # Vault Encryption Key (must be set via environment variable outside DB and source)
 VAULT_ENCRYPTION_KEY = os.environ.get('VAULT_ENCRYPTION_KEY', '')

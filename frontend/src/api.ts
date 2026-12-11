@@ -75,7 +75,12 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
   const res = await raw(path, init)
   if (res.status === 204) return undefined as T
   const text = await res.text()
-  const data = text ? JSON.parse(text) : null
+  let data: unknown = null
+  if (text) {
+    try { data = JSON.parse(text) } catch {
+      throw new ApiError(res.status, `The server sent a web page instead of data (HTTP ${res.status}). Check that the backend is running and that /api/ is forwarded to it.`, null)
+    }
+  }
   if (!res.ok) throw new ApiError(res.status, describe(data, `Request failed (${res.status})`), data)
   return data as T
 }

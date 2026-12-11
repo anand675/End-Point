@@ -47,6 +47,28 @@ With `CELERY_TASK_ALWAYS_EAGER=True` (default in dev) no Redis is needed, but sc
 | `VAULT_ENCRYPTION_KEY` | Encrypts stored passwords/keys. Generate: `python -c "import os,base64;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`. **Back it up.** |
 | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CELERY_TASK_ALWAYS_EAGER` | Background monitoring |
 | `CORS_ALLOWED_ORIGINS` | Allowed frontend origins |
+| `CSRF_TRUSTED_ORIGINS` | Production HTTPS origin(s), e.g. `https://endpoint.example.com` |
+
+## Deploying your local data
+`deploy/scripts/deploy.sh` also seeds a **new, empty** server. It never overwrites data that already exists, so it is safe to re-run on every update.
+
+The data file lives **outside the repository**, in a sibling folder, so it is never committed and needs no `.gitignore` entry:
+
+| Machine | Default location |
+|---|---|
+| Your PC | `..\endpoint-manager-data\initial_data.json` (next to the project folder) |
+| Server | `/opt/endpoint-manager-data/initial_data.json` (next to `/opt/endpoint-manager`) |
+
+Override either with `DEPLOY_DATA_FILE` in `.env`.
+
+1. **On your PC**, export users, servers, websites, history and vault entries:
+   `cd backend` then `.venv\Scripts\python manage.py export_local_data`
+2. **Copy it to the server:** `ssh user@server mkdir -p /opt/endpoint-manager-data` then
+   `scp ../endpoint-manager-data/initial_data.json user@server:/opt/endpoint-manager-data/`
+3. **Use the same `VAULT_ENCRYPTION_KEY` in the server `.env` as on your PC**, otherwise stored passwords/keys cannot be decrypted. Optionally set `INITIAL_ADMIN_USERNAME` / `INITIAL_ADMIN_PASSWORD` (used only when there are no users and no data file).
+4. Run `bash deploy/scripts/deploy.sh`: migrations, load the data file (empty database only), create the first admin (only if no users exist), build the frontend, restart services.
+
+The file contains user password hashes and encrypted secrets, so keep it private.
 
 ## Production
 See `deploy/` (nginx site, systemd units, `deploy.sh`). Required: `DJANGO_DEBUG=False`, a strong `DJANGO_SECRET_KEY`, `USE_POSTGRES=True`, `VAULT_ENCRYPTION_KEY` (**back it up** – lost key = unreadable vault), HTTPS.
