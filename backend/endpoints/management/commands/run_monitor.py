@@ -11,7 +11,7 @@ class Command(BaseCommand):
             'Needs no Redis/Celery - run it as a service (deploy.sh installs one).')
 
     def add_arguments(self, parser):
-        parser.add_argument('--interval', type=int, default=30, help='Seconds between scans (default 30).')
+        parser.add_argument('--interval', type=int, default=15, help='Seconds between scans (default 15).')
         parser.add_argument('--workers', type=int, default=None, help='Parallel checks (default MONITOR_WORKERS=10).')
         parser.add_argument('--once', action='store_true', help='Scan once and exit.')
 

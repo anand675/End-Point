@@ -2,7 +2,7 @@ import { Activity, BarChart3, ClipboardCheck, FileText, Globe, KeyRound, LogOut,
 import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth'
-import NotificationBell from './NotificationBell'
+import { AlertsProvider, NotificationBell } from './alerts'
 
 export default function Layout() {
   const { user, logout } = useAuth()
@@ -22,6 +22,7 @@ export default function Layout() {
   ].filter(i => i.show)
 
   return (
+    <AlertsProvider>
     <div className="min-h-screen lg:flex">
       <aside className={`${open ? 'block' : 'hidden'} fixed inset-y-0 left-0 z-40 w-64 shrink-0 bg-slate-900 text-slate-200 lg:sticky lg:top-0 lg:block lg:h-screen`}>
         <div className="flex items-center gap-2 px-5 py-5 text-white">
@@ -51,10 +52,12 @@ export default function Layout() {
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
           <button aria-label="Menu" onClick={() => setOpen(o => !o)}><Menu /></button>
-          <span className="font-semibold">Endpoint Manager</span>
+          <span className="flex-1 font-semibold">Endpoint Manager</span>
+          <div className="rounded-md bg-slate-900"><NotificationBell /></div>
         </div>
         <main className="mx-auto max-w-7xl p-4 sm:p-6"><Outlet /></main>
       </div>
     </div>
+    </AlertsProvider>
   )
 }

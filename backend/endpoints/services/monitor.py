@@ -39,6 +39,22 @@ def _fetch_ssl_expiry(url: str, timeout: int = 4):
     return None
 
 
+def _friendly_connection_error(exc: Exception) -> str:
+    """requests' raw messages are walls of text; say what actually happened."""
+    raw = str(exc).lower()
+    if any(k in raw for k in ('getaddrinfo', 'name or service not known', 'nameresolution', 'nodename nor servname', 'temporary failure in name')):
+        return 'Domain name could not be found (DNS lookup failed).'
+    if any(k in raw for k in ('refused', '10061', 'errno 111')):
+        return 'Connection refused: the application is not running or its port is closed.'
+    if 'reset' in raw or '10054' in raw:
+        return 'Connection was reset by the server.'
+    if 'timed out' in raw or 'timeout' in raw:
+        return 'Connection timed out: the server is not responding.'
+    if 'unreachable' in raw or 'no route' in raw:
+        return 'Server is unreachable (network problem).'
+    return 'Could not connect to the server.'
+
+
 def _evaluate_response_health(response: requests.Response) -> tuple[bool, str]:
     """
     Evaluate both HTTP status code and response payload so we don't rely solely on status codes.
@@ -107,7 +123,7 @@ def check_website_endpoint(
             return None, ms, False, f'SSL error: {exc}', 'SSL certificate or TLS handshake error.', Website.Status.NOT_WORKING
         except requests.exceptions.ConnectionError as exc:
             ms = int((time.monotonic() - started) * 1000)
-            return None, ms, False, f'Connection failed: {exc}', 'Server connection failed.', Website.Status.NOT_WORKING
+            return None, ms, False, _friendly_connection_error(exc), 'Server connection failed.', Website.Status.NOT_WORKING
         except requests.exceptions.RequestException as exc:
             ms = int((time.monotonic() - started) * 1000)
             return None, ms, False, str(exc), f'Request error: {exc}', Website.Status.NOT_WORKING

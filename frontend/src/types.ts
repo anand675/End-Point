@@ -58,7 +58,7 @@ export interface Website {
   status_display: string
   notes: string
   monitoring_enabled: boolean
-  check_interval_minutes: number
+  check_interval_minutes: number | null
   last_checked_at: string | null
   last_response_code: number | null
   last_response_time_ms: number | null
@@ -103,6 +103,7 @@ export interface HistoryItem {
 }
 
 export interface Dashboard {
+  monitor: { enabled: boolean; last_scan_at: string | null; stale: boolean }
   total: number
   by_status: Record<Status, number>
   uptime_24h_percent: number | null

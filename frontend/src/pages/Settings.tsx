@@ -1,30 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { get, patch, post } from '../api'
+import { get, patch } from '../api'
 import { useAuth } from '../auth'
 import { Button, Card, ErrorMsg, Field, Input, PageHeader, Spinner } from '../components/ui'
 import { useFetch } from '../hooks'
 import type { MonitoringSettings } from '../types'
-
-function PasswordCard() {
-  const [cur, setCur] = useState('')
-  const [next, setNext] = useState('')
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  async function submit(e: FormEvent) {
-    e.preventDefault()
-    try { await post('/auth/change-password/', { current_password: cur, new_password: next }); setMsg({ ok: true, text: 'Password updated.' }); setCur(''); setNext('') }
-    catch (x) { setMsg({ ok: false, text: x instanceof Error ? x.message : 'Failed' }) }
-  }
-  return (
-    <Card title="Change my password">
-      <form onSubmit={submit} className="space-y-4">
-        {msg && (msg.ok ? <div className="rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg.text}</div> : <ErrorMsg>{msg.text}</ErrorMsg>)}
-        <Field label="Current password"><Input type="password" required autoComplete="current-password" value={cur} onChange={e => setCur(e.target.value)} /></Field>
-        <Field label="New password" hint="At least 8 characters"><Input type="password" required minLength={8} autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} /></Field>
-        <Button type="submit" variant="primary">Update password</Button>
-      </form>
-    </Card>
-  )
-}
 
 export default function SettingsPage() {
   const { user } = useAuth()
@@ -46,7 +25,7 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid max-w-2xl gap-4">
         <Card title="Monitoring">
           {loading ? <Spinner /> : f && (
             <form onSubmit={submit} className="space-y-4">
@@ -56,11 +35,10 @@ export default function SettingsPage() {
               {num('default_interval_minutes', 'Default interval (minutes)')}
               {num('request_timeout_seconds', 'Request timeout (seconds)')}
               {num('ssl_warning_days', 'SSL expiry warning (days)')}
-              {canEdit ? <Button type="submit" variant="primary">Save</Button> : <p className="text-xs text-slate-500">Only Admin, DevOps and Super Admin can change these.</p>}
+              {canEdit ? <Button type="submit" variant="primary">Save</Button> : <p className="text-xs text-slate-500">Only an Admin or Super Admin can change these.</p>}
             </form>
           )}
         </Card>
-        <PasswordCard />
       </div>
     </>
   )

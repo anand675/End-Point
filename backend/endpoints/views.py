@@ -400,7 +400,16 @@ def dashboard_view(request):
         for i in range(14)
     ]
 
+    scan = cfg.last_scan_at
+    monitor = {
+        'enabled': cfg.auto_monitoring_enabled,
+        'last_scan_at': scan,
+        # the loop scans every ~15s: no heartbeat for 3 minutes means the monitor service is not running
+        'stale': cfg.auto_monitoring_enabled and (scan is None or (timezone.now() - scan).total_seconds() > 180),
+    }
+
     return Response({
+        'monitor': monitor,
         'total': total,
         'by_status': by_status,
         'uptime_24h_percent': round(ok_24h / checks_24h * 100, 2) if checks_24h else None,

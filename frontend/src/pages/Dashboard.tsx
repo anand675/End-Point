@@ -1,8 +1,9 @@
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert, Wrench } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { get, post } from '../api'
 import { useAuth } from '../auth'
+import { useAlerts } from '../components/alerts'
 import { Button, Card, Empty, ErrorMsg, PageHeader, Spinner, StatusBadge, STATUS_DOT, fmtDate } from '../components/ui'
 import { useFetch } from '../hooks'
 import { STATUS_LABEL, STATUSES, type Dashboard } from '../types'
@@ -41,7 +42,9 @@ function Trend({ data }: { data: Dashboard['trend'] }) {
 
 export default function DashboardPage() {
   const { user } = useAuth()
-  const { data, error, loading, reload } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'))
+  const { version } = useAlerts()
+  const { data, error, loading, reload } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'), [version])
+  useEffect(() => { const t = setInterval(reload, 30000); return () => clearInterval(t) }, [reload])  // keep the dashboard live
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 
@@ -67,6 +70,15 @@ export default function DashboardPage() {
           {user?.can_update_status && <Button variant="primary" disabled={busy} onClick={checkAll}>{busy ? 'Checking…' : 'Check all now'}</Button>}
         </>}
       />
+      {data.monitor.stale && (
+        <div className="mb-4 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+          <div>
+            <div className="font-semibold">Automatic monitoring is not running</div>
+            <div className="text-xs">{data.monitor.last_scan_at ? `The monitor last ran ${fmtDate(data.monitor.last_scan_at)}.` : 'The monitor has never run.'} Websites will not be re-checked, so a site that goes down will still show "Working". On the server run: <code className="rounded bg-red-100 px-1">sudo systemctl restart end-point-monitor</code></div>
+          </div>
+        </div>
+      )}
       {msg && <div className="mb-4 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-800">{msg}</div>}
 
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">

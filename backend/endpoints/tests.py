@@ -864,3 +864,30 @@ class SuperAdminOnlyTests(TestCase):
         self.assertEqual(self.c.post(url, {'new_password': 'Brand-New-Pass-77'}).status_code, 200)
         self.target.refresh_from_db()
         self.assertTrue(self.target.check_password('Brand-New-Pass-77'))
+
+
+class HeartbeatTests(TestCase):
+    def test_dashboard_reports_monitor_heartbeat(self):
+        from endpoints.services.scheduler import run_due_checks
+        admin = make_user('ADMIN')
+        c = APIClient(); c.force_authenticate(admin)
+        self.assertTrue(c.get('/api/endpoints/dashboard/').data['monitor']['stale'])      # never ran
+        run_due_checks()
+        m = c.get('/api/endpoints/dashboard/').data['monitor']
+        self.assertFalse(m['stale'])
+        self.assertIsNotNone(m['last_scan_at'])
+        MonitoringSettings.objects.update(last_scan_at=timezone.now() - datetime.timedelta(minutes=10))
+        self.assertTrue(c.get('/api/endpoints/dashboard/').data['monitor']['stale'])      # stopped 10 min ago
+        MonitoringSettings.objects.update(auto_monitoring_enabled=False)
+        self.assertFalse(c.get('/api/endpoints/dashboard/').data['monitor']['stale'])     # switched off on purpose
+
+
+class FriendlyErrorTests(TestCase):
+    def test_connection_errors_are_readable(self):
+        from endpoints.services.monitor import _friendly_connection_error as f
+        self.assertIn('DNS', f(Exception("Failed to resolve 'x' ([Errno -2] Name or service not known)")))
+        self.assertIn('refused', f(Exception('[WinError 10061] No connection could be made because the target machine actively refused it')))
+        self.assertIn('refused', f(Exception('[Errno 111] Connection refused')))
+        self.assertIn('timed out', f(Exception('Connection to host timed out')))
+        self.assertIn('reset', f(Exception('Connection reset by peer')))
+        self.assertEqual(f(Exception('weird')), 'Could not connect to the server.')

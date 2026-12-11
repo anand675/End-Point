@@ -109,7 +109,10 @@ class Website(models.Model):
 
     # Monitoring metadata
     monitoring_enabled = models.BooleanField(default=True)
-    check_interval_minutes = models.PositiveIntegerField(default=5)
+    check_interval_minutes = models.PositiveIntegerField(
+        null=True, blank=True,
+        help_text='Leave empty to use the default interval from Monitoring Settings.',
+    )
     last_checked_at = models.DateTimeField(null=True, blank=True)
     last_response_code = models.IntegerField(null=True, blank=True)
     last_response_time_ms = models.IntegerField(null=True, blank=True)
@@ -214,6 +217,8 @@ class MonitoringSettings(models.Model):
     default_interval_minutes = models.PositiveIntegerField(default=5)
     request_timeout_seconds = models.PositiveIntegerField(default=15)
     ssl_warning_days = models.PositiveIntegerField(default=30)
+    last_scan_at = models.DateTimeField(null=True, blank=True, help_text='Heartbeat: last time the monitor loop ran.')
+    last_scan_checked = models.PositiveIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

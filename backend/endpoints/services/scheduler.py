@@ -1,5 +1,5 @@
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from django.conf import settings
 
@@ -28,10 +28,20 @@ def _check_one(website_id: int) -> bool:
 
 
 def run_due_checks(max_workers: int | None = None) -> int:
-    """Check every monitored website whose interval has elapsed (in parallel). Returns how many were checked."""
+    """Check every monitored website whose interval has elapsed (in parallel). Returns how many were checked.
+
+    Also records a heartbeat so the dashboard can warn when the monitor stops running."""
     cfg = MonitoringSettings.get_solo()
-    if not cfg.auto_monitoring_enabled:
-        return 0
+    checked = 0
+    try:
+        if cfg.auto_monitoring_enabled:
+            checked = _scan(cfg, max_workers)
+    finally:
+        MonitoringSettings.objects.filter(pk=cfg.pk).update(last_scan_at=timezone.now(), last_scan_checked=checked)
+    return checked
+
+
+def _scan(cfg, max_workers) -> int:
     now = timezone.now()
     due = []
     for site in Website.objects.filter(monitoring_enabled=True).filter(
@@ -48,5 +58,14 @@ def run_due_checks(max_workers: int | None = None) -> int:
         workers = 1  # SQLite cannot handle parallel writers; Postgres (production) can
     if workers <= 1 or len(due) == 1:
         return sum(1 for pk in due if _check_one(pk))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return sum(1 for ok in pool.map(_check_one, due) if ok)
+
+    # Parallel, with a hard deadline: one hung site must never freeze monitoring for all the others.
+    per_check = (cfg.request_timeout_seconds or 15) * 2 + 15       # two attempts + retry pause + SSL probe
+    deadline = per_check * -(-len(due) // workers) + 30
+    pool = ThreadPoolExecutor(max_workers=workers)
+    futures = [pool.submit(_check_one, pk) for pk in due]
+    done, stuck = wait(futures, timeout=deadline)
+    pool.shutdown(wait=False, cancel_futures=True)
+    if stuck:
+        logger.error('%s check(s) did not finish within %ss and were abandoned', len(stuck), deadline)
+    return sum(1 for f in done if f.result())

@@ -162,7 +162,7 @@ class WebsiteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(str(exc))
 
     def validate_check_interval_minutes(self, value):
-        if value < 1:
+        if value is not None and value < 1:
             raise serializers.ValidationError('Interval must be at least 1 minute.')
         return value
 

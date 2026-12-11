@@ -11,7 +11,7 @@ type Form = Partial<Website>
 const blank: Form = {
   application_name: '', website_url: '', endpoint_url: '', health_check_url: '', environment: 'PRODUCTION',
   application_type: 'Web Application', application_port: null,
-  server: null, notes: '', monitoring_enabled: true, check_interval_minutes: 5,
+  server: null, notes: '', monitoring_enabled: true, check_interval_minutes: null,
 }
 
 /** Add https:// when the user types a bare domain like "example.com". */
@@ -88,7 +88,7 @@ function WebsiteForm({ initial, onDone, onClose }: { initial: Form; onDone: () =
               </Field>
               <Field label="Application type"><Input value={f.application_type ?? ''} onChange={e => set('application_type', e.target.value)} /></Field>
               <Field label="Application port"><Input type="number" min={1} max={65535} value={f.application_port ?? ''} onChange={e => set('application_port', e.target.value ? Number(e.target.value) : null)} /></Field>
-              <Field label="Check interval (minutes)"><Input type="number" min={1} value={f.check_interval_minutes ?? 5} onChange={e => set('check_interval_minutes', Number(e.target.value))} /></Field>
+              <Field label="Check interval (minutes)" hint="Leave empty to use the default from Monitoring Settings"><Input type="number" min={1} placeholder="Default" value={f.check_interval_minutes ?? ''} onChange={e => set('check_interval_minutes', e.target.value ? Number(e.target.value) : null)} /></Field>
               <label className="flex items-center gap-2 self-end pb-2 text-sm">
                 <input type="checkbox" checked={!!f.monitoring_enabled} onChange={e => set('monitoring_enabled', e.target.checked)} /> Automatic monitoring enabled
               </label>
