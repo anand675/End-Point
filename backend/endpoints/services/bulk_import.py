@@ -90,7 +90,7 @@ def parse_file(filename: str, data: bytes) -> list[tuple[int, str, str]]:
     raise ValueError('Unsupported file type. Use .xlsx, .csv or .txt.')
 
 
-def run_bulk_import(raw_rows, server: Server | None, environment: str, dry_run: bool = True) -> dict:
+def run_bulk_import(raw_rows, server: Server | None, environment: str, dry_run: bool = True, created_by=None) -> dict:
     if len(raw_rows) > MAX_ROWS:
         raise ValueError(f'Too many rows ({len(raw_rows)}). The limit is {MAX_ROWS} per import.')
 
@@ -122,7 +122,7 @@ def run_bulk_import(raw_rows, server: Server | None, environment: str, dry_run: 
                 Website.objects.create(
                     application_name=r['application_name'], website_url=r['endpoint_url'],
                     endpoint_url=r['endpoint_url'], environment=environment, server=server,
-                    server_name=server.name if server else '',
+                    server_name=server.name if server else '', created_by=created_by,
                 )
                 created += 1
 

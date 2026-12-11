@@ -108,6 +108,10 @@ class Website(models.Model):
     notes = models.TextField(blank=True, default='')
 
     # Monitoring metadata
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_websites',
+        help_text='Who added this application. They (and admins) receive its down/up alerts and voice.',
+    )
     monitoring_enabled = models.BooleanField(default=True)
     check_interval_minutes = models.PositiveIntegerField(
         null=True, blank=True,

@@ -44,7 +44,15 @@ export default function DashboardPage() {
   const { user } = useAuth()
   const { version } = useAlerts()
   const { data, error, loading, reload } = useFetch(() => get<Dashboard>('/endpoints/dashboard/'), [version])
-  useEffect(() => { const t = setInterval(reload, 30000); return () => clearInterval(t) }, [reload])  // keep the dashboard live
+  // Keep the whole dashboard live: refresh every 30 s, and straight away when you come back to this tab.
+  useEffect(() => {
+    const t = setInterval(reload, 30000)
+    const onVisible = () => { if (document.visibilityState === 'visible') reload() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible) }
+  }, [reload])
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
+  useEffect(() => { if (data) setUpdatedAt(new Date()) }, [data])
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 
@@ -64,7 +72,7 @@ export default function DashboardPage() {
   return (
     <>
       <PageHeader
-        title="Dashboard" subtitle="Live overview of all monitored endpoints"
+        title="Dashboard" subtitle={`Live overview of all monitored endpoints · refreshes every 30 s${updatedAt ? ` · updated ${updatedAt.toLocaleTimeString()}` : ''}`}
         actions={<>
           <Button onClick={reload}><RefreshCw size={15} /> Refresh</Button>
           {user?.can_update_status && <Button variant="primary" disabled={busy} onClick={checkAll}>{busy ? 'Checking…' : 'Check all now'}</Button>}

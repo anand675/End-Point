@@ -81,7 +81,7 @@ class WebsiteViewSet(viewsets.ModelViewSet):
         return visible_websites(self.request.user)
 
     def perform_create(self, serializer):
-        site = serializer.save()
+        site = serializer.save(created_by=self.request.user)
         log_activity(self.request, 'CREATE_WEBSITE', 'Website', site.id, f'Created {site.application_name}')
 
     def perform_update(self, serializer):
@@ -120,7 +120,7 @@ class WebsiteViewSet(viewsets.ModelViewSet):
             if not rows:
                 return Response({'detail': 'No rows found. Add one application per line: name, endpoint.'},
                                 status=status.HTTP_400_BAD_REQUEST)
-            result = run_bulk_import(rows, server, env, dry_run=not confirm)
+            result = run_bulk_import(rows, server, env, dry_run=not confirm, created_by=request.user)
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:  # unreadable workbook etc.

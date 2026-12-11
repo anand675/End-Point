@@ -224,6 +224,7 @@ def parse_and_import_excel(file_bytes: bytes, user=None, dry_run: bool = True) -
                         endpoint_url=item['endpoint_url'],
                         current_status=item['status'],
                         notes=item['notes'],
+                        created_by=user,
                     )
                     app_map[app_key] = website
                     url_map[url_key] = website

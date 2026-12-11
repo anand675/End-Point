@@ -110,11 +110,12 @@ class WebsiteSerializer(serializers.ModelSerializer):
     environment_display = serializers.CharField(source='get_environment_display', read_only=True)
     ssl_days_remaining = serializers.SerializerMethodField()
     server_label = serializers.CharField(source='server.name', read_only=True, default='')
+    created_by_username = serializers.CharField(source='created_by.username', read_only=True, default='')
 
     class Meta:
         model = Website
         fields = [
-            'id', 'serial_number', 'application_name', 'server', 'server_label', 'website_url', 'endpoint_url',
+            'id', 'serial_number', 'application_name', 'server', 'server_label', 'created_by_username', 'website_url', 'endpoint_url',
             'health_check_url', 'environment', 'environment_display', 'application_type',
             'server_name', 'server_ip', 'application_port', 'admin_url', 'admin_username',
             'admin_password', 'has_admin_password', 'pem_key', 'remove_pem_key', 'has_pem_key', 'pem_filename', 'current_status', 'status_display',

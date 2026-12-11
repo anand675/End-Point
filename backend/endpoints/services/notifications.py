@@ -17,10 +17,10 @@ IGNORED_PREVIOUS = (Website.Status.UNDER_MAINTENANCE,)
 
 
 def alert_recipients(website: Website):
-    """Admins always; other users only when the website's server was given to them."""
+    """Admins, plus the one user who added this application. Nobody else is alerted about it."""
     q = Q(role__in=(User.Role.SUPER_ADMIN, User.Role.ADMIN))
-    if website.server_id:
-        q |= Q(allowed_servers=website.server_id) | Q(created_servers=website.server_id)
+    if website.created_by_id:
+        q |= Q(pk=website.created_by_id)
     return User.objects.filter(is_active=True).filter(q).distinct()
 
 

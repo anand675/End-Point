@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from endpoints.models import DailyChecklistRecord, MonitoringHistory, MonitoringSettings, Server, Website
+from endpoints.models import DailyChecklistRecord, MonitoringHistory, MonitoringSettings, Notification, Server, Website
 from endpoints.services.monitor import check_website_endpoint
 from endpoints.tasks import run_scheduled_monitoring
 
@@ -775,7 +775,8 @@ class AlertTests(TestCase):
         self.dev = User.objects.create_user(username='dev1', password='Passw0rd!xyz', role='DEVELOPER', email='dev@example.com')
         self.other = User.objects.create_user(username='dev2', password='Passw0rd!xyz', role='DEVELOPER')
         grant(self.dev, self.srv)
-        self.site = make_site('Shop', 'https://shop.example.com', server=self.srv, current_status=Website.Status.WORKING)
+        self.site = make_site('Shop', 'https://shop.example.com', server=self.srv,
+                              current_status=Website.Status.WORKING, created_by=self.dev)
 
     def _check(self, ok, source='AUTO'):
         from endpoints.services import monitor
@@ -794,7 +795,7 @@ class AlertTests(TestCase):
         from endpoints.models import Notification
         th = self._check(ok=False)
         who = set(Notification.objects.filter(kind='DOWN').values_list('user__username', flat=True))
-        self.assertEqual(who, {self.admin.username, 'dev1'})       # not dev2: no access to that server
+        self.assertEqual(who, {self.admin.username, 'dev1'})       # admins + the user who added it; not dev2
         self.assertIn('DOWN', Notification.objects.first().title)
         th.assert_called_once()                                     # e-mail/webhook dispatched
         self._check(ok=False)                                       # still down: no repeat alert
@@ -891,3 +892,83 @@ class FriendlyErrorTests(TestCase):
         self.assertIn('timed out', f(Exception('Connection to host timed out')))
         self.assertIn('reset', f(Exception('Connection reset by peer')))
         self.assertEqual(f(Exception('weird')), 'Could not connect to the server.')
+
+
+@override_settings(MONITOR_WORKERS=1)
+class WhoGetsAlertsTests(TestCase):
+    """dev1 adds example1.com, dev2 adds example2.com: each hears only about their own, admins hear both."""
+
+    def setUp(self):
+        self.admin = make_user('ADMIN')
+        self.sa = User.objects.create_user(username='root', password='Passw0rd!xyz', role='SUPER_ADMIN')
+        self.dev1 = User.objects.create_user(username='dev1', password='Passw0rd!xyz', role='DEVELOPER', can_add_websites=True)
+        self.dev2 = User.objects.create_user(username='dev2', password='Passw0rd!xyz', role='DEVELOPER', can_add_websites=True)
+        self.shared = make_server('shared')          # BOTH developers may use the same server
+        grant(self.dev1, self.shared); grant(self.dev2, self.shared)
+        self.c = APIClient()
+
+    def add(self, user, name, url):
+        self.c.force_authenticate(user)
+        r = self.c.post('/api/endpoints/websites/', {'application_name': name, 'website_url': url,
+                                                      'server': self.shared.id, 'current_status': 'WORKING'})
+        self.assertEqual(r.status_code, 201, r.data)
+        site = Website.objects.get(application_name=name)
+        Website.objects.filter(pk=site.pk).update(current_status='WORKING')
+        site.refresh_from_db()
+        return site
+
+    def flip(self, site, ok):
+        from endpoints.services import monitor
+        with mock.patch('endpoints.services.monitor._fetch_ssl_expiry', return_value=None), \
+             mock.patch('endpoints.services.monitor.time.sleep'), \
+             mock.patch('endpoints.services.notifications.threading.Thread'), \
+             mock.patch('endpoints.services.monitor.requests.get') as get:
+            if ok:
+                get.return_value = FakeResp(200)
+            else:
+                get.side_effect = requests.exceptions.ConnectionError('refused')
+            monitor.check_website_endpoint(site, source='AUTO')
+
+    def who(self, site):
+        return set(Notification.objects.filter(website=site).values_list('user__username', flat=True))
+
+    def test_creator_is_recorded_and_only_creator_plus_admins_are_alerted(self):
+        s1 = self.add(self.dev1, 'example1', 'https://example1.com')
+        s2 = self.add(self.dev2, 'example2', 'https://example2.com')
+        self.assertEqual(s1.created_by, self.dev1)
+        self.assertEqual(s2.created_by, self.dev2)
+
+        self.flip(s1, ok=False)                                       # example1.com goes DOWN
+        self.assertEqual(self.who(s1), {'dev1', self.admin.username, 'root'})
+        self.assertEqual(self.who(s2), set())
+
+        self.flip(s1, ok=True)                                        # ...and comes back UP
+        self.assertEqual(Notification.objects.filter(website=s1, kind='RECOVERED').count(), 3)
+        self.assertEqual(self.who(s1), {'dev1', self.admin.username, 'root'})
+
+        self.flip(s2, ok=False)
+        self.assertEqual(self.who(s2), {'dev2', self.admin.username, 'root'})
+        self.assertNotIn('dev1', self.who(s2))
+
+    def test_each_developer_feed_only_contains_their_own_alerts(self):
+        s1 = self.add(self.dev1, 'example1', 'https://example1.com')
+        s2 = self.add(self.dev2, 'example2', 'https://example2.com')
+        self.flip(s1, ok=False); self.flip(s2, ok=False)
+        for dev, mine in ((self.dev1, 'example1'), (self.dev2, 'example2')):
+            self.c.force_authenticate(dev)
+            titles = [n['title'] for n in self.c.get('/api/endpoints/notifications/').data['results']]
+            self.assertEqual(titles, [f'{mine} is DOWN'])
+        self.c.force_authenticate(self.admin)
+        self.assertEqual(self.c.get('/api/endpoints/notifications/').data['unread'], 2)
+
+    def test_bulk_added_sites_belong_to_the_user_who_added_them(self):
+        self.c.force_authenticate(self.dev1)
+        r = self.c.post('/api/endpoints/websites/bulk/', {'text': 'bulkapp, https://bulk.example.com',
+                                                          'server': self.shared.id, 'confirm': 'true'})
+        self.assertEqual(r.data['created'], 1)
+        self.assertEqual(Website.objects.get(application_name='bulkapp').created_by, self.dev1)
+
+    def test_site_without_a_creator_alerts_admins_only(self):
+        site = make_site('Legacy', 'https://legacy.example.com', server=self.shared, current_status='WORKING')
+        self.flip(site, ok=False)
+        self.assertEqual(self.who(site), {self.admin.username, 'root'})
